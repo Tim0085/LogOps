@@ -1,0 +1,12 @@
+**
+!Dockerfile
+!course/
+!course/**
+!ui/
+!ui/type.css
+!ui/licenses/
+!ui/licenses/**
+!conf/
+!conf/nginx.conf.template
+!conf/web.conf.template
+!conf/site.conf.template

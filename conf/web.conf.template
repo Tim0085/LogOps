@@ -1,0 +1,78 @@
+# 变量日志按北京时间自然日切换。只保留路径，不记录查询串、来源页或浏览器标识。
+map $time_iso8601 $log_day {
+    "~^(?<ymd>[0-9]{4}-[0-9]{2}-[0-9]{2})" $ymd;
+}
+map $request_uri $course_path {
+    ~^(?<clean_path>[^?]*) $clean_path;
+}
+# 带斜杠的报告地址直接映射到同目录的 index.html。
+map $uri $public_file {
+    ~/$ "${uri}index.html";
+    default $uri;
+}
+# 错误页会内部跳转，直接从原始请求行取方法，保留 POST。
+map $request $course_method {
+    "~^(?<verb>[^ ]+) " $verb;
+    default $request_method;
+}
+# 直接打开内部提示页只会得到 404，不计为课程请求。
+map $status $gateway_failure {
+    default 0;
+    502 1;
+    504 1;
+}
+log_format course '$remote_addr - - [$time_local] "$course_method $course_path $server_protocol" '
+                  '$status $body_bytes_sent "-" "-"';
+
+server {
+    listen ${APP_PORT};
+    # 变量日志会检查 root 目录是否存在。此目录由 init.sh 预建。
+    root /srv/public;
+    location = /healthz { default_type text/plain; return 200 "web ok\n"; }
+    location = / {
+        if (-f $document_root/archive/incomplete) { return 302 /archive/; }
+        if (-f $document_root/latest/index.html) { return 302 /latest/; }
+        return 302 /demo/;
+    }
+    location ~ /\. { return 404; }
+    # 真实日报仅开放受保护的汇总下载。匹配规范化后的路径，查询串不影响鉴权。
+    location ~ "^/(latest|days/[0-9]{4}-[0-9]{2}-[0-9]{2})/summary\.csv$" {
+        auth_basic "LogOps report";
+        auth_basic_user_file /opt/logops/export.htpasswd;
+        try_files $uri =404;
+    }
+    location ~ "^/(demo|demo/spread|demo/compare)/(summary\.csv|report\.md)$" {
+        try_files $uri =404;
+    }
+    location ~ "^/(demo|demo/spread|demo/compare|latest|today|archive|days/[0-9]{4}-[0-9]{2}-[0-9]{2})$" {
+        return 302 $uri/;
+    }
+    location ~ "^/(demo|demo/spread|demo/compare|latest|today|archive|days/[0-9]{4}-[0-9]{2}-[0-9]{2})/(index\.html)?$" {
+        try_files $public_file =404;
+    }
+    location = /course { return 302 /course/; }
+    # 教学页的展示资源不记入课程请求。
+    location = /course/style.css { alias /srv/course/style.css; }
+    location = /course/type.css  { alias /srv/course/type.css; }
+    # 课程站失联时由入口返回说明，保留故障码，访问日志仍记原来的请求。
+    location = /gateway.html {
+        internal;
+        root /srv/course;
+        access_log /srv/logs/access-$log_day.log course if=$gateway_failure;
+    }
+    location /course/ {
+        error_page 502 504 /gateway.html;
+        resolver_timeout 2s;
+        proxy_connect_timeout 2s;
+        proxy_send_timeout 4s;
+        proxy_read_timeout 4s;
+        access_log /srv/logs/access-$log_day.log course;
+        resolver 127.0.0.11 valid=5s ipv6=off;
+        set $backend site:${APP_PORT};
+        proxy_pass_request_body off;
+        proxy_pass_request_headers off;
+        proxy_set_header Content-Length "";
+        proxy_pass http://$backend$course_path;
+    }
+    location / { return 404; }
+}

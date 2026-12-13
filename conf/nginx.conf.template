@@ -1,0 +1,22 @@
+worker_processes 1;
+pid /tmp/nginx.pid;
+error_log stderr warn;
+events { worker_connections 512; }
+http {
+    access_log off;
+    server_tokens off;
+    absolute_redirect off;
+    autoindex off;
+    include /etc/nginx/mime.types;
+    default_type application/octet-stream;
+    charset utf-8;
+    client_max_body_size 8k;
+    client_body_temp_path /tmp/body;
+    proxy_temp_path /tmp/proxy;
+    fastcgi_temp_path /tmp/fastcgi;
+    uwsgi_temp_path /tmp/uwsgi;
+    scgi_temp_path /tmp/scgi;
+    add_header X-Content-Type-Options nosniff always;
+    add_header Cache-Control "no-store" always;
+    include /tmp/service.conf;
+}

@@ -1,0 +1,67 @@
+x-service: &service
+  image: "${COMPOSE_PROJECT_NAME:?run init.sh}-web:local"
+  pull_policy: never
+  user: "${APP_UID:?run init.sh}:${APP_GID:?run init.sh}"
+  labels:
+    org.logops.instance: "${COMPOSE_PROJECT_NAME}"
+  restart: unless-stopped
+  read_only: true
+  tmpfs: ["/tmp:size=16m,mode=1777"]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  cpus: 0.5
+  mem_limit: 96m
+  pids_limit: 48
+  networks: [classroom]
+  healthcheck:
+    test: ["CMD-SHELL", "wget -q -T 2 -O - http://127.0.0.1:${APP_PORT:?run init.sh}/healthz | grep -Fqx \"$$ROLE ok\""]
+    interval: 5s
+    timeout: 3s
+    retries: 6
+    start_period: 5s
+  logging:
+    driver: json-file
+    options:
+      max-size: "5m"
+      max-file: "3"
+
+services:
+  site:
+    <<: *service
+    environment:
+      ROLE: site
+      APP_PORT: "${APP_PORT:?run init.sh}"
+    volumes:
+      - materials:/srv/materials:ro
+  web:
+    <<: *service
+    build:
+      context: .
+      args:
+        APP_PORT: "${APP_PORT:?run init.sh}"
+        APP_UID: "${APP_UID}"
+        APP_GID: "${APP_GID}"
+      labels:
+        org.logops.instance: "${COMPOSE_PROJECT_NAME}"
+    depends_on:
+      site:
+        condition: service_healthy
+    environment:
+      ROLE: web
+      APP_PORT: "${APP_PORT}"
+    ports:
+      - "127.0.0.1:${WEB_PORT:?run init.sh}:${APP_PORT}"
+    volumes:
+      - ./data/logs:/srv/logs
+      - ./out/public:/srv/public:ro
+      - ${LOGOPS_CONF:-./.state/runtime/current}:/opt/logops:ro
+
+networks:
+  classroom:
+    driver: bridge
+    labels:
+      org.logops.instance: "${COMPOSE_PROJECT_NAME}"
+volumes:
+  materials:
+    labels:
+      org.logops.instance: "${COMPOSE_PROJECT_NAME}"

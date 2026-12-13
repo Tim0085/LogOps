@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/course/style.css">
+<title>读懂一次 HTTP 请求 · 课程站</title>
+</head>
+<body>
+<header><a href="/" aria-label="返回 LogOps 看板">LogOps</a><span>Unix 与 Linux 系统　实验课堂</span></header>
+<main>
+<h1>读懂一次 HTTP 请求</h1>
+<p>打开课程页后，网关把访问时间、方法、路径、响应状态写入当天的文件。以下命令列出最近五次课程请求的路径和状态码。</p>
+<pre><code>tail -n 5 "data/logs/access-$(TZ=CST-8 date +%F).log" | awk '{print $7, $9}'</code></pre>
+<h2>课堂问题</h2><p>第 7 列是路径，第 9 列是状态码。试着访问一个缺失的页面，再模拟一次服务繁忙。两条记录中，哪一条会出现在 5xx 明细里？</p>
+<p class="hint">今日预览为静态快照，运行 <code>./daily.sh --preview</code> 更新。</p>
+</main>
+<footer><a href="/course/">返回课程站</a><a href="/today/">查看今日预览</a></footer>
+</body>
+</html>

@@ -1,0 +1,99 @@
+# LogOps · Nginx 访问日志分析与日报
+
+**[打开前端演示](https://logops.gantim.pw/)**　·　[对照实验](https://logops.gantim.pw/demo/compare/)　·　[源码阅读指南](docs/源码阅读指南.md)　·　[八行样例日志](tests/mini.log)
+
+LogOps 用 Bash 和 AWK 分析 Nginx 访问日志，生成交互式看板、CSV 汇总和 Markdown 日报。在看板上选中一个小时，就能按十分钟查看请求量和错误率，找出返回 5xx 的路径，再定位到原始日志行。
+
+**网站最忙的时候，出错也最多吗？** 在示例日报里分别点选 10 时和 20 时。10 时有 18,000 次请求，只有 18 次 5xx。20 时的请求量降到 12,000 次，5xx 却增加到 480 次。展开「核对原始记录」，可以追到第 79,309 行的那次提交。
+
+[![示例日报选中 20 时，右侧展示六个十分钟窗口和提交页的 502 占比](docs/images/dashboard.png)](https://logops.gantim.pw/)
+
+线上看板使用固定样例，可以切换时段、查看归档和下载示例报告。要让自己的访问出现在「今日预览」里，请在本地启动课程站。
+
+## 从哪里开始
+
+| 想做什么 | 从这里开始 |
+| --- | --- |
+| 看懂一个数字怎么来的 | 跟着[源码阅读指南](docs/源码阅读指南.md)追踪样例第 3 行的 502 |
+| 修改图表、文字或移动端布局 | [页面生成逻辑](lib/view.awk) 和 [看板样式](ui/sheet.css) |
+| 修改课程页或访问路径 | [课程站首页](course/index.html)、[入口配置](conf/web.conf.template) 和 [课程站配置](conf/site.conf.template) |
+| 理解容器怎样启动、日报怎样定时生成 | [部署脚本](deploy.sh)、[服务编排](compose.yml)、[日报脚本](daily.sh) 和 [巡检脚本](check.sh) |
+
+## 在本地生成第一份日报
+
+下面的命令在 Ubuntu 的 Bash 终端运行。分析样例需要 Bash、AWK、GNU 命令行工具、gzip 和 flock，无需启动 Docker。
+
+从仓库的 **Code → HTTPS** 复制克隆地址。已有源码时，直接进入含 `analyze.sh` 的项目根目录。
+
+```bash
+read -r -p '仓库 HTTPS 地址：' repo_url
+git clone -- "$repo_url" logops && cd logops
+```
+
+如果解压 ZIP 后脚本没有执行权限，或运行时提示 `Permission denied`，可在项目根目录执行 `chmod +x init.sh analyze.sh deploy.sh daily.sh check.sh`。
+
+```bash
+./analyze.sh --log tests/mini.log --top 3 --out out/mini
+```
+
+预期输出为 **8 次请求、3 个独立 IP、2 次 5xx**。用浏览器打开 `out/mini/index.html`。同目录的 `summary.csv` 给出每项计数和分母，`report.md` 列出所有 5xx 的原始行号。导出按钮会读取这两个文件，请把它们和网页放在一起。
+
+## 启动完整服务
+
+在独立的 Linux x86_64 实验环境中运行。当前普通用户需要能访问本机 Docker Engine，并具备 Compose 插件、Buildx、`curl`、`ss`、`free` 和 `ps`。缺少 Docker 组件时可参考 [Ubuntu 安装说明](https://docs.docker.com/engine/install/ubuntu/)。Windows 用户可直接浏览线上演示，运行脚本时请切换到 Linux 环境。
+
+### 1. 核对工具和基础镜像
+
+```bash
+docker version
+docker compose version
+docker buildx version
+docker image ls nginx:1.28.0-alpine
+```
+
+[Dockerfile](Dockerfile) 的两个构建阶段都使用 `nginx:1.28.0-alpine`。若本机没有该标签，联网环境可运行 `docker pull nginx:1.28.0-alpine`。离线环境可从预先保存的镜像包加载。已有同名镜像时先核对来源，避免覆盖其他项目使用的版本。
+
+### 2. 首次试跑
+
+```bash
+./deploy.sh --no-cron
+./check.sh
+```
+
+首次启动请使用 [deploy.sh](deploy.sh)。它会生成本机配置和两组各十万行的样例，构建并启动 `site` 和 `web`，再核对健康状态、页面和下载。直接运行 `docker compose up` 会跳过凭据和报告生成。看到「部署完成」和「巡检正常」后，在运行 Docker 的电脑上打开 `http://127.0.0.1:8080/`。
+
+- **示例与对照**　打开 `/demo/` 和 `/demo/compare/`，比较同样 420 次 502 集中出现和分散出现时的差别。
+- **自己的请求**　打开 `/course/`，点「打开讲义」或「提交一次」。回到终端运行 `./daily.sh --preview`，再打开 `/today/` 查看快照。每次需要新数据时重新生成。
+- **每日归档**　打开 `/archive/` 查看已结束的日期。启用下方自动任务后，次日生成第一份日报，累计两份可核对的日报后可查看跨日汇总。下载实采 CSV 时，用户名是 `report`，口令在本机 `.env` 的 `APP_PASSWORD` 中。
+
+若 8080 已占用，先运行 `./init.sh`，在本机 `.env` 中把 `WEB_PORT` 改成空闲端口，再部署。`APP_PORT` 默认是容器内部的 8081。端口说明见 [配置模板](.env.example)。
+
+### 3. 自动运行与停用
+
+首次试跑使用的 `--no-cron` 会保留已有任务。需要自动出报时，确认本机 cron 正在运行，再在原目录执行 `./deploy.sh`。它会在当前用户的定时表中安装两条任务。
+
+- 每小时第 05 分运行 `daily.sh --due`，正常在北京时间 00:05 首次结算昨天，并补齐最近七个已结束自然日内的缺报。
+- 从每小时第 02 分开始，每隔五分钟运行一次 `check.sh`，直到第 57 分。巡检覆盖容器、端口、磁盘、内存和昨日日报。
+
+停用前先用 `docker compose ps` 确认当前实例。安装过定时任务时先运行 `./deploy.sh --remove-cron`，再运行 `docker compose down`。保留命名卷和已有报告。
+
+## 验证改动
+
+在项目根目录按需运行。`make test` 使用 [Makefile](Makefile) 调用测试脚本。没有安装 GNU Make 时可直接运行 `bash tests/acceptance.bash "$PWD"`。
+
+```bash
+make test
+bash tests/experiment.bash
+```
+
+第一条检查 12 组日志分析用例。第二条生成集中组与分散组，核对每段的分母和 502 次数，结果写入 `out/study/windows.csv`，耗时记录写入 `out/study/timing.csv`。
+
+## 数据与协作
+
+- 本机的 `.env`、`.state/`、`data/` 和 `out/` 已由 [.gitignore](.gitignore) 排除。分享问题时优先使用合成样例，附上复现步骤、预期值和实际值。
+- 本地服务只向宿主回环地址发布端口。实采日志含来源 IP，`out/public/` 也会出现实采页面，不能将它直接作为公网演示目录。
+- 页面使用的字体随项目提供，许可文件见 [ui/licenses](ui/licenses/)。
+
+## 贡献者
+
+[@Tim0085](https://github.com/Tim0085)

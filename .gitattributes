@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.sh text eol=lf
+*.awk text eol=lf
+*.log text eol=lf
+*.png binary
+*.woff2 binary

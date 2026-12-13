@@ -1,0 +1,30 @@
+server {
+    listen ${APP_PORT};
+    root /srv/course;
+    location = /healthz {
+        default_type text/plain;
+        if (!-f $document_root/index.html) { return 503; }
+        return 200 "site ok\n";
+    }
+    location = /course/ { try_files /index.html =404; }
+    location = /course/index { try_files /index.html =404; }
+    location = /course/index.html { try_files /index.html =404; }
+    location = /course/syllabus { try_files /syllabus.html =404; }
+    location = /course/checklist.txt {
+        root /srv/materials;
+        try_files /checklist.txt =404;
+    }
+    # 内部跳转把模拟 POST 转为静态页读取，不保存表单内容。
+    location = /course/submit {
+        error_page 418 =200 /submitted.html;
+        return 418;
+    }
+    location = /submitted.html { internal; }
+    location = /course/not-found-demo { return 404; }
+    location = /course/server-error-demo { return 503; }
+    error_page 404 /missing.html;
+    error_page 503 /unavailable.html;
+    location = /missing.html { internal; }
+    location = /unavailable.html { internal; }
+    location / { return 404; }
+}
