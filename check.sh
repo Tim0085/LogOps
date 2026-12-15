@@ -5,10 +5,20 @@ export TZ=CST-8 LC_ALL=C
 # shellcheck source=lib/runtime.sh
 source lib/runtime.sh
 
-usage() { echo '用法：./check.sh [--help]    巡检磁盘、内存、容器健康和本机端口。'; }
-if (( $# )); then
+usage() { echo '用法：./check.sh [--events | --help]    巡检磁盘、内存、容器健康和本机端口。'; }
+source lib/instance.sh
+source lib/observe.sh
+events=0
+umask 077
+if [[ $# == 3 && $1 == --scheduled ]]; then
+    scheduler_enter check "$2" "$3"
+else
     if [[ $# == 1 && $1 == --help ]]; then usage; exit 0; fi
-    usage >&2; exit 2
+    if [[ $# == 1 && $1 == --events ]]; then events=1
+    elif (( $# )); then usage >&2; exit 2; fi
+    lock_instance 15 existing || { fail '本次采样未完成，实例锁忙或不可用'; exit 1; }
+    read_identity
+    [[ $(get_state status) == active ]] || fail '当前实例未启用'
 fi
 
 mkdir -p out/ops
@@ -68,7 +78,7 @@ else
     alert '内存数据读取失败'
 fi
 
-if ! slot=$(active_slot) || [[ -z $slot ]] || ! use_slot "$slot"; then
+if ! engine_identity || ! slot=$(active_slot) || [[ -z $slot ]] || ! use_slot "$slot"; then
     alert '部署配置读取失败'
 else
     for service in web site; do
@@ -78,6 +88,9 @@ else
             alert "$service 状态异常：$state"
         fi
     done
+    if ! observe; then
+        record_event "$epoch" "$INSTANCE_ID $epoch 历史证据不完整" || log '历史事件记录失败' >&2
+    fi
     if ! web_ready; then alert "端口 $WEB_PORT 映射或 /healthz 检查失败"; fi
 fi
 if (( rc == 0 )); then result=ok; else result=fail; fi

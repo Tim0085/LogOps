@@ -3,7 +3,7 @@
   --hot:#b73720; --red:#cb4127; --pick:#e7e5db; --fill:#454f48;
   --text:"Index Sans","Index Han","Noto Sans SC","Microsoft YaHei",sans-serif;
   --serif:"Index Serif","Index Han","Noto Serif SC","Songti SC",serif;
-  --mono:"Index Mono","Consolas",monospace;
+  --mono:"Index Mono","Index Han","Consolas",monospace;
 }
 * { box-sizing:border-box }
 html { scroll-padding-top:1.4rem; scroll-behavior:smooth; scrollbar-color:#b8bcb4 var(--paper) }
@@ -21,6 +21,13 @@ a,summary,label,.ticktext { transition:color .14s,background-color .14s }
 a:focus-visible,summary:focus-visible,button:focus-visible { outline:2px solid var(--red); outline-offset:4px }
 code,pre { font-family:var(--mono); font-size:.865rem; overflow-wrap:anywhere }
 pre { white-space:pre-wrap; margin:.9rem 0; background:#edece5; border:1px solid var(--line); padding:1rem; line-height:1.65; user-select:all }
+pre > code {font:inherit;color:var(--ink)}
+.sh-cmd {color:#154697;font-weight:600}
+.sh-arg {color:#075d87}
+.sh-str {color:#1d613c}
+.sh-str,.sh-path {display:inline-block;max-width:100%}
+.sh-kw {color:#702980}
+.sh-num {color:#854d0e}
 small { font-size:.82rem; color:var(--muted); font-weight:450 }
 .icon { width:1.12em;height:1.12em;display:inline-block;vertical-align:-.18em;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round }
 .wrap { width:min(89.5%,76rem); margin:auto }
@@ -35,7 +42,8 @@ nav a,.course,.local { color:var(--muted); text-decoration:none; font-size:.94re
 nav a { display:flex; align-items:center; position:relative }
 nav [aria-current] { font-weight:680; color:var(--ink) }
 nav [aria-current]::after { content:""; position:absolute; bottom:-1px; left:0; width:100%; height:2px; background:var(--ink) }
-nav .parent { color:var(--ink); box-shadow:inset 0 -1px var(--muted) }
+nav .parent { color:var(--ink) }
+nav .parent::after { content:""; position:absolute; bottom:-1px; left:0; width:100%; height:1.5px; background:var(--muted) }
 .course { margin-left:auto; white-space:nowrap }
 .local { margin-right:auto }
 summary { list-style:none; cursor:pointer }
@@ -59,18 +67,19 @@ button.button {font-family:inherit;border:none;cursor:pointer}
 .export a:hover { background:var(--paper) }
 .export div {border-radius:5px;box-shadow:0 8px 20px rgb(29 33 30 / 8%)}
 .edition { display:flex;justify-content:space-between;align-items:center;gap:1rem;padding-top:3.2rem }
-.stamp { display:flex;gap:1.35rem; align-items:center;color:var(--muted);font-size:.9rem;white-space:nowrap }
-.stamp span { display:flex;align-items:center;gap:.5rem }
-.stamp span {font-size:.88rem}
-.stamp time { font:500 1rem/1 var(--mono);color:var(--ink);letter-spacing:.015em }
+.stamp { display:flex;gap:1.35rem; align-items:baseline;color:var(--muted);font-size:.88rem;line-height:1.2;white-space:nowrap }
+.stamp a { text-underline-offset:.22em }
+.stamp time { font:400 1.091em/1 var(--mono);color:var(--ink);letter-spacing:.015em }
 .deck { margin-top:1rem; font-size:1.07rem;color:#525850;max-width:64em;line-height:1.8 }
 .deck b { color:var(--ink);font-weight:700;font-size:1.085em }
 .deck span { margin-left:.6rem }
 .notice {margin-top:.3rem;font-size:.87rem;color:var(--muted)}
-.notice code {user-select:all}
+.notice code {white-space:nowrap}
+.notice code,.hourtab>code {user-select:all}
 .warn { color:var(--hot); margin-top:.6rem }
 .scope,.comparepanel,.empty { margin-top:2.4rem }
 .archive .deck+.dayrow {margin-top:1.65rem}
+.archive :not(.dayrow)+.dayrow {border-top:1.5px solid var(--ink)}
 .scope,.lists,.comparepanel,.twins,.finding {display:grid; grid-template-columns:minmax(0,1.92fr) minmax(20rem,1fr); column-gap:3.5rem }
 .scope { border-top:1.5px solid var(--ink); border-bottom:1px solid var(--line);padding:1.6rem 0 2rem; position:relative }
 .scope::after,.lists::after,.twins::after { position:absolute; content:""; width:1px; top:1.7rem; bottom:2rem; left:calc((100% - 3.5rem)*.657534 + 1.75rem); background:var(--line); pointer-events:none }
@@ -80,7 +89,9 @@ button.button {font-family:inherit;border:none;cursor:pointer}
 .axis { font-size:.85rem; margin:1.75rem 0 1.9rem }
 .axis span:first-child { display:inline-flex;align-items:center; gap:.5rem; font-weight:600; color:var(--ink) }
 .axis span:first-child::before { content:""; background:var(--fill); width:.65rem; height:.65rem }
-.axis.error,.axis.zero { margin:.58rem 0 0;color:var(--muted) }
+.axis.error { margin:1.72rem 0 0;color:var(--muted) }
+.axis.zero { margin:.58rem 0 0;color:var(--muted) }
+.track:not(:has(.errtip))+.axis.error { margin-top:.58rem }
 .axis.zero span:first-child {color:var(--muted)}
 .axis.error span:first-child,.error { color:var(--hot) }
 .axis.error span:first-child::before { background:var(--red) }
@@ -91,8 +102,8 @@ button.button {font-family:inherit;border:none;cursor:pointer}
 .annotation { position:absolute; top:-1.65rem; transform:translateX(-50%);font-weight:600; font-size:.8rem; color:var(--ink); white-space:nowrap;z-index:2;pointer-events:none }
 .annotation.near-start {transform:none}
 .annotation.near-end {transform:translateX(-100%)}
-.annotation.errtip {top:auto;bottom:.16rem;background:var(--paper);color:var(--hot);padding:0 .28rem;transform:translateX(calc(-100% - .38rem))}
-.annotation.errtip.forward {transform:translateX(.45rem)}
+.annotation.errtip {top:auto;bottom:-1.52rem;color:var(--hot);transform:translateX(-100%)}
+.annotation.errtip.forward {transform:none}
 @media (hover:hover) { .tick:hover { background:#e0e0d6 } }
 .ticktext { display:block; border-block:1px solid #b4baaf; border-right:1px solid #cfd0c7; font:400 .78rem/1.875rem var(--mono); text-align:center }
 .tick:first-of-type .ticktext {border-left:1px solid #cfd0c7}
@@ -134,8 +145,10 @@ td small {margin-left:.65rem}
 .proof[open] summary::before { transform:rotate(45deg) }
 .proof summary span { margin-left:auto;color:var(--muted);font-size:.76rem;font-weight:450 }
 .proof pre {font-size:.79rem;margin-block:.5rem}
+.proof .share {display:inline-block;max-width:100%}
 .lists { position:relative;padding:2rem 0 2.5rem }
 .lists .chart-meta { margin-bottom:.65rem }
+.urls td {vertical-align:baseline}
 .urls td:first-child {position:relative;width:50%}
 .rank {display:inline-block;min-width:2em; margin-right:.45rem; color:var(--muted);font:.78rem/1.5 var(--mono)}
 .urls i {display:block; background:#849289;height:2px;margin-top:.43rem}
@@ -145,7 +158,7 @@ td small {margin-left:.65rem}
 .hourtab {border-top:1px solid var(--line);padding-bottom:1.2rem}
 .hourtab summary {display:flex;justify-content:space-between;align-items:center;padding:1.25rem 0 .25rem;font-size:1rem;font-weight:600}
 .hourtab p {max-width:65ch;color:#4c514a;margin-top:1.2rem}
-.hourtab code {display:inline-block;max-width:100%}
+.hourtab>code {display:inline-block;max-width:100%}
 #hours:target th {color:var(--hot)}
 footer.wrap {display:flex; justify-content:space-between; align-items:center; margin-top:3.2rem; padding:1.4rem 0 2.5rem;border-top:1.5px solid var(--ink);font-size:.8rem;color:var(--muted)}
 /* 用同一纵轴比较两组。原生单选项能直接切换次数和分母归一化后的比例。 */
@@ -180,12 +193,17 @@ footer.wrap {display:flex; justify-content:space-between; align-items:center; ma
 .finding .pause::after {content:"";display:block}
 .finding p {line-height:1.95;color:#454b45}
 .empty {border-top:1.5px solid var(--ink);padding:3rem 0;min-height:43vh}
-.empty p {max-width:48ch;margin:1rem 0 1.5rem}
+.empty p {max-width:45em;margin:1rem 0 1.5rem}
 .empty pre {max-width:32rem}
-.dayrow {display:grid;grid-template-columns:1.25fr 1fr 1fr 1fr 1.3fr auto;align-items:center;gap:1rem;padding:1.35rem 0;border-bottom:1px solid var(--line);text-decoration:none}
+.dayrow {display:grid;grid-template-columns:1.25fr 1fr 1fr 1fr 1.3fr 1.2rem;align-items:center;gap:1rem;padding:1.35rem 0;border-bottom:1px solid var(--line);text-decoration:none}
 .dayrow strong {font-size:1.14rem}
+.dayrow svg {justify-self:end;transition:transform .14s}
+a.dayrow:hover {color:var(--ink);background:#efeee6;box-shadow:-.5rem 0 0 #efeee6,.5rem 0 0 #efeee6}
+a.dayrow:hover strong {text-decoration:underline;text-underline-offset:.24em;text-decoration-thickness:1px}
+a.dayrow:hover svg {transform:translateX(2px)}
 .calendar-note {font-size:.94rem;color:var(--muted);margin:.65rem 0 2.25rem}
-.dayrow.warn {grid-template-columns:10rem 1fr;margin-top:0}
+.dayrow.warn {margin-top:0}
+.dayrow.warn span {grid-column:2/-1}
 @media (min-width:1051px) and (max-height:820px) {
  .bar {min-height:4.1rem}
  .edition {padding-top:2.1rem}
@@ -195,6 +213,13 @@ footer.wrap {display:flex; justify-content:space-between; align-items:center; ma
  .axis { margin-top:1.45rem }
  .footline {margin-top:1.45rem}
  .lists {padding-top:1.65rem}
+}
+@media (min-width:1051px) and (max-height:760px) {
+ .edition {padding-top:1.5rem}
+ .bars {height:7.6rem}
+ .track::before {top:3.8rem}
+ .bars.below {height:4.1rem}
+ .scope {margin-top:1.2rem;padding:1.05rem 0 1.2rem}
 }
 @media (max-width:1170px) {
  .wrap {width:93%}
@@ -215,8 +240,7 @@ footer.wrap {display:flex; justify-content:space-between; align-items:center; ma
  .lens,.lists section+section {border-top:1px solid var(--line);margin-top:1.6rem;padding-top:1.5rem}
  .slice th,.slice td {padding-block:.45rem}
  .edition {align-items:flex-start;flex-direction:column;padding-top:2.4rem}
- .stamp {font-size:.88rem}
- .stamp time {font-size:.9rem}
+ .stamp {font-size:.84rem}
  .twins { gap:2.25rem }
  .bars6 i b {font-size:.8rem}
  .finding {gap:1.5rem}
@@ -263,8 +287,7 @@ footer.wrap {display:flex; justify-content:space-between; align-items:center; ma
  .annotation.errtip {font-size:.66rem}
  h2 {font-size:1.07rem}
  .deck {font-size:.98rem; line-height:1.8; margin-top:.85rem}
- .stamp {font-size:.81rem}
- .stamp time {font-size:.85rem}
+ .stamp {font-size:.8rem}
  .scope,.comparepanel {margin-top:1.6rem;padding-top:1.25rem}
  .axis {margin-top:1.2rem}
  .footline {margin-top:1.15rem;font-size:.78rem}
@@ -302,7 +325,7 @@ footer.wrap {display:flex; justify-content:space-between; align-items:center; ma
 @media (max-width:380px) {
  .bar {gap:.55rem}
  .export summary .icon,.button .icon {display:none}
- .urls :is(td,th):not(:first-child) {padding-left:.45rem}
+ .urls :is(td,th):not(:first-child) {padding-left:.62rem}
  .choose .picked {font-size:.72rem;margin-right:.26rem}
  .bars6 span,.bars6 i b {font-size:.69rem}
  nav a {font-size:.76rem}
@@ -356,6 +379,5 @@ footer.wrap {display:flex; justify-content:space-between; align-items:center; ma
  .lists .urls :is(th,td):not(:first-child) {white-space:nowrap;width:1%;padding-left:.5rem}
  .dayrow {grid-template-columns:1.1fr 1fr .8fr .9fr 1.2fr}
  .dayrow svg {display:none}
- .dayrow.warn {grid-template-columns:10rem 1fr}
  footer.wrap {margin-top:1.3rem;padding-block:1rem 0}
 }

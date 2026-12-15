@@ -1,47 +1,111 @@
 # shellcheck shell=bash
-# 仅管理本项目的成对标记。crontab 读取错误不能视为空表。
-read_cron() {
-    if ! LC_ALL=C crontab -l > "$1" 2> "$1.err"; then
-        if ! grep -q '^no crontab for ' "$1.err"; then
-            cat "$1.err" >&2
-            fail '读取 crontab 失败'; return 1
-        fi
-        : > "$1"
+# 仅当 crontab 明确表示尚无表时才按空表处理。
+cron_read() {
+    local data
+    if data=$(LC_ALL=C crontab -l 2>&1); then
+        # 保留行尾空行，前一次调用只用来判别无表和读取失败。
+        LC_ALL=C crontab -l
+    elif [[ $data == 'no crontab for '* && $data != *$'\n'* ]]; then
+        return 0
+    else
+        fail '读取 crontab 失败'
     fi
 }
 
+schedule() {
+    local path='PATH=/usr/local/bin:/usr/bin:/bin'
+    printf '%s\n' "5 * * * * $path '$1/daily.sh' --due --scheduled $2 $3" \
+        "2-57/5 * * * * $path '$1/check.sh' --scheduled $2 $3"
+}
+validate_schedule() {
+    if [[ ! -f $1 || -L $1 ]] || ! schedule '@ROOT@' '@ID@' '@GEN@' | cmp -s - "$1"; then
+        fail '定时模板须包含规定的日报与巡检任务，原定时表未修改'; return 1
+    fi
+}
+cron_block() {
+    local root
+    if [[ $1 == off ]]; then return 0; fi
+    [[ $1 =~ ^[a-f0-9]{32}$ && $INSTANCE_ID =~ ^[a-f0-9]{32}$ ]] || return 1
+    [[ $PWD != *$'\n'* && $PWD != *$'\r'* && $PWD != *\\* ]] || return 1
+    root=$(printf '%s' "$PWD" | sed "s/'/'\\\\''/g; s/%/\\\\%/g") || return 1
+    printf '# BEGIN %s\n' "$COMPOSE_PROJECT_NAME"
+    printf '# daily=%s/out/ops/daily.log check=%s/out/ops/check.log busy=%s/%s.busy\n' "$PWD" "$PWD" "$USER_AREA" "$INSTANCE_ID"
+    schedule "$root" "$INSTANCE_ID" "$1"
+    printf '# END %s\n' "$COMPOSE_PROJECT_NAME"
+}
+
+# 逐行核对原块，任何多余内容均阻止整表写入。其余任务按原顺序保留。
+cron_filter() {
+    local expected
+    expected=$(cron_block "$1") || return 1
+    local escaped
+    escaped=$(printf '%s' "$PWD" | sed "s/'/'\\\\''/g; s/%/\\\\%/g") || return 1
+    BLOCK=$expected ROOT=$escaped ID=${INSTANCE_ID:-} awk -v name="$COMPOSE_PROJECT_NAME" '
+        BEGIN { n=split(ENVIRON["BLOCK"],lines,"\n") }
+        $0=="# BEGIN " name { if (found++ || !n) exit 1; inside=1 }
+        inside { if ($0 != lines[++pos]) exit 1; if (pos==n) inside=0; next }
+        index($0,name) && ($1=="#" && ($2=="BEGIN" || $2=="END") || index($0,"--scheduled")) { exit 1 }
+        /^[[:space:]]*#/ {print; next}
+        index($0,ENVIRON["ROOT"] "/daily.sh") || index($0,ENVIRON["ROOT"] "/check.sh") ||
+            (ENVIRON["ID"]!="" && index($0,ENVIRON["ID"]) && index($0,"--scheduled")) {exit 1}
+        {print}
+        END { if (inside || pos+0!=n) exit 1 }
+    ' || { fail '定时表的实例标记、代号或任务内容异常，原表保留'; return 1; }
+}
 plan_cron() {
-    local mode=$1 root
+    local action=$1
+    need crontab || return 1
+    user_area plan || { fail '无法确认当前用户的定时锁目录'; return 1; }
+    old_gen=$(get_state generation) || return 1
+    if [[ -z $old_gen && ! -e ${state_dir:?} ]]; then old_gen=off; fi
+    new_gen=$old_gen
+    if [[ $action == install ]]; then
+        validate_schedule conf/crontab.template || return 1
+        if [[ $old_gen == off ]]; then new_gen=$(nonce) || return 1; fi
+    elif [[ $action == remove ]]; then
+        new_gen=off
+    fi
+    cron_read | cron_filter "$old_gen" >/dev/null || return 1
+    if [[ -n ${INSTANCE_ID:-} ]]; then cron_block "$new_gen" >/dev/null || return 1; fi
+}
+cron_lock() {
+    local path
+    user_area create || { fail '无法核实用户级定时锁目录'; return 1; }
+    for path in "$USER_AREA/cron.lock" "$USER_AREA/$INSTANCE_ID.busy"; do
+        if [[ ! -e $path ]]; then (umask 077; set -C; : >"$path") 2>/dev/null || [[ -f $path ]] || return 1; fi
+        [[ -f $path && ! -L $path && -O $path && $(stat -c '%a:%h' "$path") == 600:1 ]] || return 1
+    done
+    exec 7<"$USER_AREA/cron.lock" || return 1
+    flock -w 8 7 || { fail '用户级定时锁忙'; return 1; }
+}
+cron_commit() {
+    local before=$1 after=$2
     : "${temp:?}"
-    need crontab
-    read_cron "$temp/before"
-    awk -v name="$COMPOSE_PROJECT_NAME" '
-        $0=="# BEGIN " name { if (inside) exit 1; inside=1; next }
-        $0=="# END " name   { if (!inside) exit 1; inside=0; next }
-        !inside { print }
-        END { if (inside) exit 1 }
-    ' "$temp/before" > "$temp/after" || { fail 'crontab 标记不完整'; return 1; }
-    if [[ $mode == install ]]; then
-        # 路径用单引号保护；cron 会单独解释百分号。
-        [[ $PWD != *$'\n'* ]] || { fail 'cron 路径不能包含换行'; return 1; }
-        root=$(printf '%s' "$PWD" | sed "s/'/'\\\\''/g; s/%/\\\\%/g")
-        {
-            echo "# BEGIN $COMPOSE_PROJECT_NAME"
-            ROOT=$root awk -F '@ROOT@' '{print $1 ENVIRON["ROOT"] $2 ENVIRON["ROOT"] $3}' conf/crontab.template
-            echo "# END $COMPOSE_PROJECT_NAME"
-        } >> "$temp/after"
+    cron_read >"$temp/before" || return 1
+    cron_filter "$before" <"$temp/before" >"$temp/after" || return 1
+    if [[ $before == "$after" ]]; then return 0; fi
+    cron_block "$after" >>"$temp/after" || return 1
+    cron_filter "$after" <"$temp/after" >/dev/null || return 1
+    if ! cron_read >"$temp/now" || ! cmp -s "$temp/before" "$temp/now"; then
+        fail '提交期间定时表已改变'; return 1
+    fi
+    # shellcheck disable=SC2034  # finish 在中断窗口内按旧块或新块复核。
+    cron_changed=1
+    crontab "$temp/after" || return 1
+    if ! cron_read >"$temp/applied" || ! cmp -s "$temp/applied" "$temp/after"; then
+        fail '提交后定时表回读不一致'; return 1
     fi
 }
-
 apply_cron() {
-    read_cron "$temp/now"
-    cmp -s "$temp/before" "$temp/now" || { fail '部署期间 crontab 已改变，请重试'; return 1; }
-    crontab "$temp/after"
+    cron_lock || return 1
+    cron_commit "$old_gen" "$new_gen" || return 1
+    write_state generation "$new_gen"
 }
-
 restore_cron() {
-    read_cron "$temp/now" || return 1
-    if cmp -s "$temp/before" "$temp/now"; then return 0; fi
-    cmp -s "$temp/after" "$temp/now" || { fail 'crontab 后续已改变，保留现场'; return 1; }
-    crontab "$temp/before"
+    # 原锁由调用方保持至提交结束。失败时允许其他项目已变，只核对本块。
+    [[ /proc/self/fd/7 -ef $USER_AREA/cron.lock ]] || return 1
+    if ! cron_read | cron_filter "$old_gen" >/dev/null 2>&1; then
+        cron_commit "$new_gen" "$old_gen" || return 1
+    fi
+    write_state generation "$old_gen"
 }

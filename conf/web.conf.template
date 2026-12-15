@@ -21,11 +21,23 @@ map $status $gateway_failure {
     502 1;
     504 1;
 }
+# 按最终位置筛选。请求体超限时尚未执行 location 内的 set，网关说明页则已内部跳转。
+map "$gateway_failure:$uri" $course_id {
+    default "";
+    ~\/\. "";
+    ~^[01]:/course/(style|type)\.css$ "";
+    ~^[01]:/course/ $request_id;
+    1:/gateway.html $request_id;
+}
 log_format course '$remote_addr - - [$time_local] "$course_method $course_path $server_protocol" '
-                  '$status $body_bytes_sent "-" "-"';
+                  '$status $body_bytes_sent "-" "LogOpsTrace/1;id=$request_id;c=$connection.$connection_requests;'
+                  'rt=$request_time;ct=$upstream_connect_time;ht=$upstream_header_time"';
 
 server {
     listen ${APP_PORT};
+    add_header X-Content-Type-Options nosniff always;
+    add_header Cache-Control "no-store" always;
+    add_header X-Request-Id $course_id always;
     # 变量日志会检查 root 目录是否存在。此目录由 init.sh 预建。
     root /srv/public;
     location = /healthz { default_type text/plain; return 200 "web ok\n"; }
@@ -71,6 +83,9 @@ server {
         set $backend site:${APP_PORT};
         proxy_pass_request_body off;
         proxy_pass_request_headers off;
+        proxy_hide_header X-Request-Id;
+        proxy_hide_header X-Content-Type-Options;
+        proxy_hide_header Cache-Control;
         proxy_set_header Content-Length "";
         proxy_pass http://$backend$course_path;
     }

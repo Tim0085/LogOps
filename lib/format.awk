@@ -17,6 +17,35 @@ function clean(s) {
 }
 function row(metric,key,n,base) {printf "%s,%s,%d,%s\r\n",metric,quote(key),n,base > csv}
 function pct(a,b) {return b ? sprintf("%.2f%%",100*a/b) : "—"}
+function trace_summary(    r,ln,t,valid,stages,h,base,period_name,span,rows) {
+    print "\n## 受管请求追踪\n" > md
+    while ((r=getline ln < "trace.tsv")>0) {
+        split(ln,t,"\t")
+        if (t[1]=="counts") {
+            valid=t[2]
+            if (t[2]+t[3]+t[4]!=total) return 0
+            print "有效追踪 " t[2] " 次，旧格式 " t[3] " 次，元数据异常 " t[4] " 次。\n" > md
+            print "|观测结果|次数|\n|:---|---:|" > md
+        } else if (t[1]=="stage") {
+            stages+=t[3]
+            print "|" t[2] "|" t[3] "|" > md
+        } else if (t[1]=="time") {
+            h=t[2]+0
+            base=(h<0 ? total : hh[h])
+            if (t[4]>base) return 0
+            span[t[3]]=t[4] " / " base "，" (t[4] ? t[5] "–" t[6] : "暂无记录")
+            if (t[3]!=3) continue
+            if (!rows++) {
+                print "\n耗时按有效读数 / 请求数列出，区间为最小值至最大值，单位为秒。多次尝试只统计入口总耗时。上游两项读数从同一起点累计，超时阶段需核对入口错误日志。\n" > md
+                print "|时段|入口总耗时|上游连接|上游响应头|\n|:---|:---|:---|:---|" > md
+            }
+            period_name=(h<0 ? "合计" : sprintf("%02d 时",h))
+            print "|" period_name "|" span[1] "|" span[2] "|" span[3] "|" > md
+        }
+    }
+    close("trace.tsv")
+    return r==0 && rows>0 && stages+0==valid
+}
 $1=="period" {lo=$2;hi=$3;read_n=$4;rejected=$5;outside=$6;next}
 $1=="bin" {
     hour=int($2/6); stamp=sprintf("%02d:%02d",hour,10*($2%6))
@@ -73,14 +102,20 @@ END {
     print "\n## 4. 状态码分布\n\n|状态码|请求数|占比|\n|---:|---:|---:|" > md
     for (s=100;s<=599;s++) if (s in codes) print "|" s "|" codes[s] "|" pct(codes[s],total) "|" > md
     print "\n## 5. 5xx 明细\n\n共 " errors " 次" (total?"，占 " pct(errors,total):"") "。\n" > md
-    if (errors) print "|原始行号|日期|时间|状态码|方法|请求目标|\n|---:|:---|:---|---:|:---|:---|" > md
+    if (errors) {
+        print "|原始行号|日期|时间|状态码|方法|请求目标|" (managed?"请求号|连接及序号|总耗时（秒）|连接（秒）|响应头（秒）|阶段|":"") > md
+        print "|---:|:---|:---|---:|:---|:---|" (managed?":---|:---|---:|---:|---:|:---|":"") > md
+    }
     while ((ret=getline line < "errors.tsv")>0) {
-        split(line,a,"\t"); count++
-        print "|" a[1] "|" a[2] "|" a[3] "|" a[4] "|" clean(a[5]) "|" clean(a[6]) "|" > md
+        if (split(line,a,"\t")!=(managed?12:6)) {print "5xx 明细列数异常" > "/dev/stderr"; exit 1}
+        count++
+        more=(managed ? a[7] "|" a[8] "|" a[9] "|" a[10] "|" a[11] "|" a[12] "|" : "")
+        print "|" a[1] "|" a[2] "|" a[3] "|" a[4] "|" clean(a[5]) "|" clean(a[6]) "|" more > md
     }
     if (ret<0 || count+0!=errors) {print "5xx 明细数与状态汇总不一致" > "/dev/stderr"; exit 1}
     if (!errors) print "没有记录到 5xx。" > md
     print "\n## 6. 按小时请求趋势\n\n|小时|请求数|5xx|5xx 占比|\n|---:|---:|---:|---:|" > md
     for (i=0;i<24;i++) printf "|%02d|%d|%d|%s|\n",i,hh[i],he[i],pct(he[i],hh[i]) > md
     print "\n分时统计按日志本地小时汇总。多日文件可用 `--date` 单独复查某一天。请求量并列时列出全部高峰小时，5xx 明细定位优先选较早时段。URL 同次数按字节序排列。" > md
+    if (managed && !trace_summary()) {print "追踪汇总与请求数不一致" > "/dev/stderr"; exit 1}
 }

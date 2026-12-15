@@ -10,28 +10,59 @@ source lib/runtime-cron.sh
 # shellcheck source=lib/runtime-docker.sh
 source lib/runtime-docker.sh
 
-usage() {
-    echo '用法：./deploy.sh [--no-cron | --remove-cron | --help]'
-    echo '默认部署并安装本实例定时任务。--no-cron 保持定时表原样，--remove-cron 仅移除本实例任务。'
-}
-if (( $# > 1 )); then usage >&2; exit 2; fi
-case ${1-} in
-    --help) usage; exit 0 ;;
-    --remove-cron) mode=remove ;;
-    --no-cron) mode=skip ;;
-    '') if (( $# )); then usage >&2; exit 2; fi; mode=install ;;
-    *) usage >&2; exit 2 ;;
-esac
+source lib/instance.sh
+source lib/lifecycle.sh
 
+usage() {
+    echo '用法：./deploy.sh [--plan | --no-cron | --remove-cron | --build | --help]'
+    echo '      ./deploy.sh --plan-down | --down | --plan-purge | --purge --confirm 摘要'
+    echo '默认部署并安装定时任务。--no-cron 保持原调度，--remove-cron 仅撤调度。'
+    echo '--down 保留日志、报表和卷。--purge 仅释放停用实例的专属镜像标签与资料卷。'
+}
+invalid() { usage >&2; exit 2; }
+mode=install
+confirm=''
+if (( $# )); then
+    if [[ $1 == --purge ]]; then
+        [[ $# == 3 && $2 == --confirm && $3 =~ ^[0-9a-f]{64}$ ]] || invalid
+        mode=purge; confirm=$3
+    else
+        (( $# == 1 )) || invalid
+        case $1 in
+            --help) usage; exit 0 ;;
+            --remove-cron) mode=remove ;;
+            --no-cron) mode=skip ;;
+            --build|--plan|--plan-down|--plan-purge|--down) mode=${1#--} ;;
+            *) invalid ;;
+        esac
+    fi
+fi
+unset INSTANCE_ID COMPOSE_PROJECT_NAME COMPOSE_FILE LOGOPS_CONF
 need flock
-mkdir -p .state/runtime
-exec 9>.state/runtime/deploy.lock
-flock -n 9 || { fail '另一次部署正在进行'; exit 1; }
+need docker
+case $mode in
+    plan|plan-down|plan-purge)
+        preflight
+        if [[ $mode == plan ]]; then echo '预检通过，可执行 ./deploy.sh'
+        else teardown; fi
+        exit 0 ;;
+    down|purge|remove)
+        if [[ ! -e .state && ! -L .state && $mode != purge ]]; then
+            preflight
+            echo '该目录无实例记录和已登记任务，本次未变更'
+            exit 0
+        fi
+        lock_instance 8 existing || { fail '实例锁不可用，请先核实 --plan-down'; exit 1; } ;;
+    *)
+        # 新目录先做一次纯读取预检，持锁后重新建立判断。
+        if [[ ! -d .state/instance ]]; then preflight; fi
+        lock_instance 8 create || { fail '另一次部署正在进行'; exit 1; } ;;
+esac
+preflight
 temp=$(mktemp -d .state/runtime/deploy.XXXXXXXX)
 stage=准备
 building=0 started=0 published=0 cron_changed=0 first_day=0 portal=0
 entry_files=(out/public/archive/index.html out/public/archive/incomplete out/public/today/index.html .state/preview-day)
-
 # EXIT 统一收尾。只撤销本次已触及的资源，回滚成功仍以 1 退出。
 finish() {
     local rc=$? broken=0
@@ -42,6 +73,7 @@ finish() {
             mv -fT "$temp/old-current" .state/runtime/current || broken=1
         fi
         if (( cron_changed )); then restore_cron || broken=1; fi
+        exec 7<&-
         if (( first_day )); then rm -f .state/first-day || broken=1; fi
         if (( portal )); then
             if [[ -L $temp/before-pages/latest ]]; then
@@ -59,8 +91,18 @@ finish() {
         fi
         if (( published )) && [[ ! -d $temp/demo ]]; then mv out/public/demo "$temp/failed" || broken=1; fi
         if [[ -d $temp/old-demo ]]; then mv "$temp/old-demo" out/public/demo || broken=1; fi
-        if (( building )); then restore_services || broken=1; fi
+        if (( building )); then
+            if ! restore_services || ! snapshot_resources; then
+                broken=1
+            elif [[ $status == purged && -n $resources ]]; then
+                write_state status stopped || broken=1
+            else
+                write_state status "$status" || broken=1
+            fi
+        fi
+        if [[ -d $state_dir ]]; then write_state last_failure "$stage" || broken=1; fi
         if (( broken )); then
+            write_state status partial || :
             log "恢复未完成，请保留并检查 $temp" >&2; exit 1
         fi
         if (( building )); then log '已撤销本次服务变更，保留数据卷和日志' >&2; fi
@@ -72,71 +114,81 @@ finish() {
 trap finish EXIT
 trap 'exit 1' INT TERM HUP
 
+if [[ $mode == down || $mode == purge ]]; then
+    stage=撤场
+    teardown
+    exit 0
+fi
 if [[ $mode == remove ]]; then
     stage=移除定时任务
-    COMPOSE_PROJECT_NAME=$(instance_name)
-    plan_cron remove
-    if ! cmp -s "$temp/before" "$temp/after"; then apply_cron; fi
-    log '本实例的定时任务已移除'
+    [[ $status != purging && $status != stopping ]] || fail '请先完成撤场'
+    if [[ $old_gen == off ]]; then log '本实例原来没有定时任务'
+    else apply_cron; log '本实例的定时任务已移除'; fi
     exit 0
 fi
 
 stage=初始化
 ./init.sh
-need curl
-need ss
+read_identity
 load_env
+if [[ ! -e out/ops/stale.log ]]; then (umask 077; set -C; : >out/ops/stale.log); fi
+write_state engine "$ENGINE_ID"
 if [[ $mode == install ]]; then
     stage=定时任务预检
-    if ! systemctl is-active --quiet cron 2>/dev/null && ! ps -C cron -o pid= >/dev/null; then
-        fail '未发现正在运行的 cron。仅供临时演示可显式选择 --no-cron'
-    fi
     PATH=/usr/local/bin:/usr/bin:/bin docker version --format '{{.Server.Version}}' >/dev/null ||
         fail '定时环境中无法访问 Docker'
     plan_cron install
-else
-    log '本次不安装定时任务，保留已有调度'
 fi
-
-# 固定两份配置与镜像标签；更新只写入未使用的一份。
-stage=检查实例和配置
-previous=$(active_slot)
-image=${COMPOSE_PROJECT_NAME}-web
-check_owners
-# 只复用上一版自己的端口，其他服务的监听一律保持原状。
-listening=$(ss -H -ltn "sport = :$WEB_PORT")
-if [[ -n $listening ]]; then
-    published_port=''
-    if [[ -n $previous ]]; then
-        published_port=$(use_slot "$previous" && compose port web "$APP_PORT" 2>/dev/null) || published_port=''
+inventory
+verify_inventory
+write_state before "$resources"
+write_state step preparing
+if [[ $resources != *"volume "* ]]; then
+    checksum=$(sha256sum <course/checklist.txt)
+    write_state material "${checksum%% *}"
+fi
+if [[ $mode == build ]]; then
+    stage=单独构建
+    if [[ $status == initial ]]; then
+        docker compose build web
+        snapshot_resources
+    else
+        docker buildx build --network=none --output=type=cacheonly --build-arg APP_PORT --build-arg APP_UID --build-arg APP_GID .
+        log '已校验构建，运行中的镜像标签保持不变'
     fi
-    [[ $published_port == "127.0.0.1:$WEB_PORT" ]] || fail "端口 $WEB_PORT 已占用，请修改 .env 中的 WEB_PORT"
+    exit 0
 fi
-if [[ -n $previous ]]; then
+# 清理后首次恢复失败可留有新卷，此时旧槽路径仍在，但没有旧镜像。
+if [[ $status == active || ( $status == stopped && -n $previous && $resources == *"image $image:$previous "* ) ]]; then
     docker image inspect "$image:$previous" >/dev/null
     use_slot "$previous"
     compose config --quiet
     load_env
 fi
+port_check
 if [[ $previous == a ]]; then next=b; else next=a; fi
 target=.state/runtime/$next
 mkdir -p "$target/conf"
 cp compose.yml "$target/"
 cp conf/*.conf.template "$target/conf/"
 chmod 644 "$target/conf/"*.conf.template
-printf 'WEB_PORT=%s\nAPP_PORT=%s\nAPP_UID=%s\nAPP_GID=%s\nCOMPOSE_PROJECT_NAME=%s\n' \
-    "$WEB_PORT" "$APP_PORT" "$APP_UID" "$APP_GID" "$COMPOSE_PROJECT_NAME" > "$target/vars"
+printf 'WEB_PORT=%s\nAPP_PORT=%s\nAPP_UID=%s\nAPP_GID=%s\nCOMPOSE_PROJECT_NAME=%s\nINSTANCE_ID=%s\n' \
+    "$WEB_PORT" "$APP_PORT" "$APP_UID" "$APP_GID" "$COMPOSE_PROJECT_NAME" "$INSTANCE_ID" > "$target/vars"
 use_slot "$next"
 compose config --quiet
 
 stage=构建镜像
+write_state step "$stage"
 building=1
+write_state status deploying
 compose build web
 docker image tag "$image:local" "$image:$next"
 stage=生成日报下载凭据
 write_export_auth "$image:local" "$temp/export.htpasswd"
 mv "$temp/export.htpasswd" "$target/conf/export.htpasswd"
 stage=启动容器
+write_state step "$stage"
+port_check
 started=1
 compose up -d --no-build
 stage=等待服务健康
@@ -188,9 +240,9 @@ if [[ $code != 200 ]] || ! cmp -s "out/public/$entry/index.html" "$temp/response
     fail "首页未显示预期的 $entry 日报"
 fi
 
-if [[ $mode == install ]] && ! cmp -s "$temp/before" "$temp/after"; then
+if [[ $mode == install ]]; then
     stage=安装定时任务
-    cron_changed=1
+    write_state step "$stage"
     apply_cron
 fi
 stage=保存首次日期和版本
@@ -203,4 +255,11 @@ fi
 ln -s "$next/conf" "$temp/current"
 cp -P .state/runtime/current "$temp/old-current"
 mv -fT "$temp/current" .state/runtime/current
+snapshot_resources
+write_state revision "$(nonce)"
+write_state step committed
+write_state status active
+cron_changed=0
+exec 7<&-
+building=0
 log "部署完成：$url/    课程入口：$url/course/"

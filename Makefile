@@ -1,8 +1,7 @@
 .PHONY: build up check report preview test
 
 build:
-	./init.sh
-	docker compose build web
+	./deploy.sh --build
 
 up:
 	./deploy.sh

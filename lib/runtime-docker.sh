@@ -20,36 +20,6 @@ write_export_auth() {
     if (( EUID == 0 )); then chown "$APP_UID:$APP_GID" "$output" || return 1; fi
 }
 
-# 检查 Compose 项目和自定义标签。发现非本实例资源时不接管、不清理。
-check_owners() {
-    local ids id owner kind suffix name found
-    : "${image:?}" "${started:?}"
-    ids=$(docker ps -aq --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME") || return 1
-    for id in $ids; do
-        owner=$(docker inspect --format '{{index .Config.Labels "org.logops.instance"}}/{{index .Config.Labels "com.docker.compose.service"}}' "$id") || return 1
-        if [[ $owner != "$COMPOSE_PROJECT_NAME/site" && $owner != "$COMPOSE_PROJECT_NAME/web" ]]; then
-            fail '存在同名项目的其他容器，停止操作'; return 1
-        fi
-    done
-    if [[ -n $ids && -z $previous && $started == 0 ]]; then
-        fail '同名容器已存在，缺少可回滚的配置记录。请查看 README 的首次部署说明'; return 1
-    fi
-    for kind in volume network; do
-        if [[ $kind == volume ]]; then suffix=materials; else suffix=classroom; fi
-        name=${COMPOSE_PROJECT_NAME}_$suffix
-        found=$(docker "$kind" ls --filter "name=^$name$" --format '{{.Name}}') || return 1
-        [[ -n $found ]] || continue
-        owner=$(docker "$kind" inspect --format '{{index .Labels "org.logops.instance"}}' "$name") || return 1
-        [[ $owner == "$COMPOSE_PROJECT_NAME" ]] || { fail "存在其他项目的 $kind，停止操作"; return 1; }
-    done
-    for name in "$image:local" "$image:a" "$image:b"; do
-        found=$(docker image ls --quiet "$name") || return 1
-        [[ -n $found ]] || continue
-        owner=$(docker image inspect --format '{{index .Config.Labels "org.logops.instance"}}' "$name") || return 1
-        [[ $owner == "$COMPOSE_PROJECT_NAME" ]] || { fail '同名镜像归属不符，停止操作'; return 1; }
-    done
-}
-
 wait_healthy() {
     local i web site
     for ((i=0; i<30; i++)); do
@@ -64,16 +34,32 @@ wait_healthy() {
 }
 
 restore_services() {
-    check_owners || return 1
-    if [[ -n $previous ]]; then
+    : "${status:?}" "${image:?}" "${started:?}"
+    local tag old_id ref before
+    : "${next:?}"
+    inventory || return 1
+    : "${resources?}"
+    before=$(get_state before) || return 1
+    if [[ $status == active || ( $status == stopped && -n $previous && $before == *"image $image:$previous "* ) ]]; then
         use_slot "$previous" || return 1
         docker image tag "$image:$previous" "$image:local" || return 1
-        if (( started )); then
+    fi
+    if (( started )); then
+        if [[ $status == active ]]; then
             compose up -d --no-build --force-recreate || return 1
             wait_healthy || return 1
+        else
+            stop_objects || return 1
         fi
-    elif (( started )); then
-        # 不加 -v，保留课程资料卷与宿主机日志。
-        compose down || return 1
     fi
+    # 失败候选不能取代旧标签。卷和访问记录仍保留，首次失败也可走受控停用。
+    for tag in "$next" local; do
+        ref=$image:$tag
+        old_id=$(awk -v ref="$ref" '$1=="image" && $2==ref {print $3}' <<<"$before") || return 1
+        if [[ -n $old_id ]]; then
+            docker image tag "$old_id" "$ref" || return 1
+        elif grep -Fq "image $ref " <<<"$resources"; then
+            docker image rm --no-prune "$ref" || return 1
+        fi
+    done
 }

@@ -14,13 +14,13 @@ instance_name() {
 load_env() {
     local file=${1:-.env} key value name
     [[ -f $file && ! -L $file ]] || { fail "找不到常规配置文件 $file，请先运行 ./init.sh"; return 1; }
-    unset WEB_PORT APP_PORT APP_UID APP_GID COMPOSE_PROJECT_NAME APP_PASSWORD LOGOPS_CONF
+    unset WEB_PORT APP_PORT APP_UID APP_GID COMPOSE_PROJECT_NAME APP_PASSWORD LOGOPS_CONF INSTANCE_ID
     while IFS='=' read -r key value || [[ -n $key ]]; do
         value=${value%$'\r'}
         case "$key" in
             ''|'#'*) continue ;;
             APP_PASSWORD) continue ;;
-            WEB_PORT|APP_PORT|APP_UID|APP_GID|COMPOSE_PROJECT_NAME)
+            WEB_PORT|APP_PORT|APP_UID|APP_GID|COMPOSE_PROJECT_NAME|INSTANCE_ID)
                 [[ ! -v $key ]] || { fail "$file 有重复配置项"; return 1; }
                 printf -v "$key" '%s' "$value" ;;
             *) fail "$file 存在未知配置项"; return 1 ;;
@@ -38,6 +38,9 @@ load_env() {
     done
     name=$(instance_name) || return 1
     [[ ${COMPOSE_PROJECT_NAME:-} == "$name" ]] || { fail "$file 实例名与项目目录不符"; return 1; }
+    [[ ${INSTANCE_ID:-} =~ ^[a-f0-9]{32}$ && -f .state/instance/id && ! -L .state/instance/id &&
+       $INSTANCE_ID == "$(<.state/instance/id)" ]] || { fail '实例号缺失或不符，请使用原目录和版本核查'; return 1; }
+    export INSTANCE_ID
     export WEB_PORT APP_PORT APP_UID APP_GID COMPOSE_PROJECT_NAME
 }
 
@@ -68,10 +71,22 @@ active_slot() {
 }
 
 report_complete() {
-    local d=$1 pub=out/public/days/$1 pri=out/reports/$1
-    [[ -s $pub/index.html && -s $pub/summary.csv && -s $pri/report.md &&
-       -s $pri/summary.csv && -s $pri/status.tsv && ! -e $pri/problem &&
-       -f out/ops/docker-$d.log ]] && cmp -s "$pub/summary.csv" "$pri/summary.csv"
+    local d=$1 pub=out/public/days/$1 pri=out/reports/$1 file sum actual=''
+    [[ ! -L $pub && ! -L $pri && ! -e $pri/.publishing && ! -L $pri/.publishing &&
+       ! -e $pri/problem && ! -L $pri/problem && ! -L $pri/.published.sha256 &&
+       -f out/ops/docker-$d.log && ! -L out/ops/docker-$d.log ]] || return 1
+    for file in "$pri/report.md" "$pri/summary.csv" "$pub/summary.csv" "$pub/index.html" "$pri/status.tsv"; do
+        [[ -f $file && ! -L $file && -s $file ]] || return 1
+        # 保留旧版无摘要日报的读法。新版五份产物按固定顺序逐项校验。
+        if [[ -f $pri/.published.sha256 ]]; then
+            sum=$(sha256sum < "$file") || return 1
+            actual+=${sum%% *}$'\n'
+        fi
+    done
+    if [[ -e $pri/.published.sha256 ]]; then
+        [[ -f $pri/.published.sha256 && ${actual%$'\n'} == "$(<"$pri/.published.sha256")" ]] || return 1
+    fi
+    cmp -s "$pub/summary.csv" "$pri/summary.csv" && [[ ! -e $pri/.publishing && ! -L $pri/.publishing ]]
 }
 
 # 文件号、长度、修改时间和状态变更时间共同标识已封存的日文件。

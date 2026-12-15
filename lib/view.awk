@@ -19,8 +19,33 @@ function html(s) {
     gsub(/&/,"\\&amp;",s); gsub(/</,"\\&lt;",s); gsub(/>/,"\\&gt;",s)
     gsub(/"/,"\\&quot;",s); gsub(/'/,"\\&#39;",s); return s
 }
+# 仅给本页的固定 Shell / awk 示例着色。逐段转义，空格、引号和换行原样保留。
+function command(s,    out,t,kind) {
+    out="<pre><code>"
+    while (match(s, /"[^"]*"|'[0-9]+p'|\/:[^/]*\/|\.\/daily\.sh|data\/[[:alnum:]_.\/-]+|--?[a-z]+|\$[0-9]+|[a-zA-Z_]+|[0-9]+/)) {
+        out=out html(substr(s,1,RSTART-1))
+        t=substr(s,RSTART,RLENGTH)
+        s=substr(s,RSTART+RLENGTH)
+        if (t~/^(sed|awk|gzip|echo|\.\/daily\.sh)$/) kind="cmd"
+        else if (t~/^(for|in|do|done|END|if|next|print|split|int)$/) kind="kw"
+        else if (t~/^(-|\$|"\$L")/) kind="arg"
+        else if (t~/^[0-9]/) kind="num"
+        else if (t~/^data\//) kind="path"
+        else if (t~/^("|'|\/)/) kind="str"
+        else kind=""
+        out=out (kind ? "<span class='sh-" kind "'>" html(t) "</span>" : html(t))
+    }
+    return out html(s) "</code></pre>"
+}
+# 所有统计均已完成。实采页的焦点、TOP 与抽样共用同一张代号表。
+function display_path(s) {
+    if (view!="day" && view!="today") return s
+    if (s=="-" || s~/^\/course\/(index|index\.html|syllabus|checklist\.txt|submit|not-found-demo|server-error-demo)?$/) return s
+    if (!(s in alias_path)) alias_path[s]=sprintf("其他路径%02d",++alias_count)
+    return alias_path[s]
+}
 function address(s) {
-    s=html(s)
+    s=html(display_path(s))
     if (length(s)>22) {
         gsub(/[/?]/,"&<wbr>",s)
         gsub(/&amp;/,"&<wbr>",s)
@@ -133,7 +158,7 @@ function detail(h,   j,b,tip,source,cmd) {
     if (hits[h]) {
         b=block[h]
         tip=(begin==ending?"":date[h] " ") time_at(b) "–" hour(h) ":" hour((b%6)*10+9)
-        print "<p class='leadpath'><strong>" tip "</strong>　<code>" address(path[h]) "</code></p>"
+        print "<p class='leadpath'><strong>" tip "</strong> <code>" address(path[h]) "</code></p>"
         if (same[h]>1) {
             print "<p class='why'>该地址有 " same[h] " 段各出现 <b>" fmt(hits[h]) "</b> 次 <b>" code[h] "</b>。首段占 " pct(hits[h],base[h]) "（" fmt(hits[h]) "/" fmt(base[h]) "）" (base[h]!=least[h]?"，最高占 " pct(hits[h],least[h]) "（" fmt(hits[h]) "/" fmt(least[h]) "）":"") "。</p>"
         } else {
@@ -147,9 +172,12 @@ function detail(h,   j,b,tip,source,cmd) {
         if (source!="") cmd=cmd source
         else if (gz) cmd="gzip -dc -- \"$L\" | " cmd
         else cmd=cmd "\"$L\""
-        print "<p>这组 " code[h] " 占所选范围内全部 5xx 的 " pct(hits[h],errors) "（" fmt(hits[h]) " / " fmt(errors) "）。" (source!=""?"在项目目录查看第一条记录。":"将输入文件路径赋给变量 L，查看第一条记录。") "</p><pre>" html(cmd) "</pre>"
+        print "<p>这组 " code[h] " 占全部 5xx 的 <span class='share'>" pct(hits[h],errors) "（" fmt(hits[h]) " / " fmt(errors) "）。</span></p>"
+        print "<p>" (source!=""?"在项目目录查看第一条记录。":"将输入文件路径赋给变量 L，查看第一条记录。") "</p>"
+        print command(cmd)
         if ((view=="demo" || view=="spread") && h==20) {
-            print "<p>再数一遍 20:00 起十分钟内的 502 和提交请求。</p><pre>awk '$7==&quot;/course/submit&quot; &amp;&amp; $4~/:20:0[0-9]:/ {n++; if ($9==502) e++} END {print e+0,n+0}' " source "</pre>"
+            print "<p>复算 20:00–20:09 的 502 次数和提交总数。</p>"
+            print command("awk '$7==\"/course/submit\" && $4~/:20:0[0-9]:/ {n++; if ($9==502) e++} END {print e+0,n+0}' " source)
         }
         print "</details>"
         if ((view=="demo" || view=="spread") && h==20) print "<a class='experiment' href='" prefix "demo/compare/index.html'>比较这 420 次 502 的两种分布 " icon("next") "</a>"
@@ -211,7 +239,7 @@ function samples(    example,x,k,seen,got) {
         split(example,x,"\t")
         k=x[2] substr(x[3],1,2) x[4]
         if (seen[k]++) continue
-        print "<tr><td>" x[1] "</td><td>" (begin!=ending?x[2] " ":"") x[3] "</td><td class='error'>" x[4] "</td><td><code>" html(x[6]) "</code></td></tr>"
+        print "<tr><td>" x[1] "</td><td>" (begin!=ending?x[2] " ":"") x[3] "</td><td class='error'>" x[4] "</td><td><code>" html(display_path(x[6])) "</code></td></tr>"
         if (++got>=48) break
     }
     close("errors.tsv")
@@ -246,7 +274,8 @@ function compare(    a,j,maxn,maxp,c,r,txt) {
     print "<details class='hourtab'><summary>核对六个时间窗口 " icon("arr") "</summary><table><thead><tr><th>起点</th><th>请求数</th><th>集中组</th><th>分散组</th></tr></thead><tbody>"
     for (j=0;j<6;j++) print "<tr><td>20:" hour(j*10) "</td><td>" divisor[j] "</td><td>" group[1,j] " / " pct(group[1,j],divisor[j]) "</td><td>" group[2,j] " / " pct(group[2,j],divisor[j]) "</td></tr>"
     print "</tbody></table><p>在项目目录执行，依次读出两组每段的起始分钟、502 次数与提交总量。</p>"
-    print "<pre>for L in data/samples/access.log data/samples/access-spread.log; do\n  echo &quot;$L&quot;\n  awk '$7==&quot;/course/submit&quot; {split($4,a,&quot;:&quot;); if(a[2]!=20) next; b=int(a[3]/10); n[b]++; if ($9==502) e[b]++} END {for (b=0;b&lt;6;b++) print b*10,e[b]+0,n[b]+0}' &quot;$L&quot;\ndone</pre></details>"
+    print command("for L in data/samples/access.log data/samples/access-spread.log; do\n  echo \"$L\"\n  awk '$7==\"/course/submit\" {split($4,a,\":\"); if(a[2]!=20) next; b=int(a[3]/10); n[b]++; if ($9==502) e[b]++} END {for (b=0;b<6;b++) print b*10,e[b]+0,n[b]+0}' \"$L\"\ndone")
+    print "</details>"
 }
 function archive(    j) {
     print "<div class='edition'><h1>每日归档</h1><div class='stamp'><span>课程站实采</span><time>" current "</time></div></div>"
@@ -269,7 +298,8 @@ function archive(    j) {
 function waiting() {
     print "<div class='edition'><h1>今日预览</h1><div class='stamp'><span>课程站实采</span><time>" current "</time></div></div>"
     print "<section class='empty'><h2>等待第一份快照</h2><p>在课程站访问或提交一次，然后在部署目录运行下列命令。预览只读当天日志，不会更改昨日归档。</p>"
-    print "<pre>./daily.sh --preview</pre><a href='../course/'>前往课程站 " icon("corner") "</a></section>"
+    print command("./daily.sh --preview")
+    print "<a href='../course/'>前往课程站 " icon("corner") "</a></section>"
 }
 function peak_name(which,other,n,metric) {
     if (n==1) return hour(which) " 时" metric "最多"

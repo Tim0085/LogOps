@@ -4,6 +4,7 @@ x-service: &service
   user: "${APP_UID:?run init.sh}:${APP_GID:?run init.sh}"
   labels:
     org.logops.instance: "${COMPOSE_PROJECT_NAME}"
+    org.logops.uid: "${INSTANCE_ID:-unmanaged}"
   restart: unless-stopped
   read_only: true
   tmpfs: ["/tmp:size=16m,mode=1777"]
@@ -43,6 +44,7 @@ services:
         APP_GID: "${APP_GID}"
       labels:
         org.logops.instance: "${COMPOSE_PROJECT_NAME}"
+        org.logops.uid: "${INSTANCE_ID:-unmanaged}"
     depends_on:
       site:
         condition: service_healthy
@@ -61,7 +63,9 @@ networks:
     driver: bridge
     labels:
       org.logops.instance: "${COMPOSE_PROJECT_NAME}"
+      org.logops.uid: "${INSTANCE_ID:-unmanaged}"
 volumes:
   materials:
     labels:
       org.logops.instance: "${COMPOSE_PROJECT_NAME}"
+      org.logops.uid: "${INSTANCE_ID:-unmanaged}"

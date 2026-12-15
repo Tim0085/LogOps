@@ -4,7 +4,8 @@ ARG APP_PORT
 COPY conf/*.conf.template /opt/logops/
 COPY course/ /srv/course/
 COPY ui/type.css /srv/course/type.css
-RUN set -eu; test -s /srv/course/index.html; test -s /srv/course/type.css; \
+# 构建上下文可能由 umask 077 克隆，运行时 nginx 需要读取镜像内的模板和静态文件。
+RUN set -eu; chmod -R a+rX /opt/logops /srv/course; test -s /srv/course/index.html; test -s /srv/course/type.css; \
     test -s /srv/course/gateway.html; \
     envsubst '$APP_PORT' < /opt/logops/nginx.conf.template > /tmp/nginx.conf; \
     for role in site web; do \
@@ -28,6 +29,7 @@ COPY --from=verify /opt/logops/ /opt/logops/
 COPY --from=verify /srv/course/ /srv/course/
 COPY --from=verify /srv/course/checklist.txt /srv/materials/checklist.txt
 COPY ui/licenses/ /usr/share/licenses/logops/
+RUN chmod -R a+rX /usr/share/licenses/logops
 ENV APP_PORT=${APP_PORT} ROLE=web TZ=CST-8
 EXPOSE ${APP_PORT}
 USER nginx

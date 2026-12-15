@@ -8,7 +8,7 @@ LogOps 用 Bash 和 AWK 分析 Nginx 访问日志，生成交互式看板、CSV 
 
 [![示例日报选中 20 时，右侧展示六个十分钟窗口和提交页的 502 占比](docs/images/dashboard.png)](https://logops.gantim.pw/)
 
-线上看板使用固定样例，可以切换时段、查看归档和下载示例报告。要让自己的访问出现在「今日预览」里，请在本地启动课程站。
+线上演示提供两组合成数据。可以切换时段、对照两组的错误分布，下载 CSV 和 Markdown 报告。今日预览、每日归档和课程站在本地完整服务中使用。
 
 ## 从哪里开始
 
@@ -51,7 +51,7 @@ docker buildx version
 docker image ls nginx:1.28.0-alpine
 ```
 
-[Dockerfile](Dockerfile) 的两个构建阶段都使用 `nginx:1.28.0-alpine`。若本机没有该标签，联网环境可运行 `docker pull nginx:1.28.0-alpine`。离线环境可从预先保存的镜像包加载。已有同名镜像时先核对来源，避免覆盖其他项目使用的版本。
+[Dockerfile](Dockerfile) 的两个阶段使用 `nginx:1.28.0-alpine`。v1.3.1 会核对 `linux/amd64` 平台和镜像内容 ID，具体值见 [base_check](lib/lifecycle.sh)。本机缺少该镜像时，可在独立实验环境获取镜像并核对。已有同名镜像但内容不同，请保留原镜像，换用独立环境。
 
 ### 2. 首次试跑
 
@@ -70,12 +70,12 @@ docker image ls nginx:1.28.0-alpine
 
 ### 3. 自动运行与停用
 
-首次试跑使用的 `--no-cron` 会保留已有任务。需要自动出报时，确认本机 cron 正在运行，再在原目录执行 `./deploy.sh`。它会在当前用户的定时表中安装两条任务。
+首次试跑使用的 `--no-cron` 会保留已有任务。需要自动出报时，确认本机 cron 正在运行，先用 `./deploy.sh --plan` 检查环境和实例归属，通过后在同一目录执行 `./deploy.sh`。它会在当前用户的定时表中安装两条任务。旧版本的运行目录和数据应单独保留，新版首次运行使用干净目录和空闲端口。
 
 - 每小时第 05 分运行 `daily.sh --due`，正常在北京时间 00:05 首次结算昨天，并补齐最近七个已结束自然日内的缺报。
 - 从每小时第 02 分开始，每隔五分钟运行一次 `check.sh`，直到第 57 分。巡检覆盖容器、端口、磁盘、内存和昨日日报。
 
-停用前先用 `docker compose ps` 确认当前实例。安装过定时任务时先运行 `./deploy.sh --remove-cron`，再运行 `docker compose down`。保留命名卷和已有报告。
+先用 `./deploy.sh --plan-down` 查看范围，确认后用 `./deploy.sh --down` 停用本实例，保留数据卷、配置、镜像和报告。若只撤销调度，使用 `./deploy.sh --remove-cron`。
 
 ## 验证改动
 

@@ -4,6 +4,7 @@ BEGIN {
     split("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec",months," ")
     for (i=1;i<=12;i++) month[months[i]]=i
     split("31 28 31 30 31 30 31 31 30 31 30 31",days," ")
+    if (managed) stages=split("已收到上游响应头 入口拒绝候选 连接阶段候选 等待响应头阶段候选 多次尝试 阶段待核实",stage_name," ")
 }
 function reject() {
     if (++bad<=3) print "第 " NR " 行不是受支持的访问日志" > "/dev/stderr"
@@ -13,7 +14,70 @@ function date_ok(y,m,d,limit) {
     if (m==2 && (y%400==0 || (y%4==0 && y%100!=0))) limit++
     return y>=1 && d>=1 && d<=limit
 }
+function seconds(s) {
+    return s ~ /^[0-9]+[.][0-9][0-9][0-9]$/
+}
+function upstream_ok(s,    list,i,n) {
+    n=split(s,list,/ *[,:] */)
+    for (i=1;i<=n;i++) if (list[i]!="-" && !seconds(list[i])) return 0
+    return n>0
+}
+# 仅解析本站占用的末尾引号字段。完整验证后再写入当前行的值。
+function parse_trace(t,    payload,p) {
+    if (!match(t,/^ [0-9]+ ([0-9]+|-) "-" "LogOpsTrace\//)) return "旧格式"
+    payload=substr(t,RLENGTH+1,length(t)-RLENGTH-1)
+    if (split(payload,p,";")!=6 || p[1]!="1" ||
+        length(p[2])!=35 || p[2]!~/^id=[[:xdigit:]]+$/ ||
+        p[3]!~/^c=[0-9]+[.][0-9]+$/ || p[4]!~/^rt=/ || !seconds(substr(p[4],4)) ||
+        p[5]!~/^ct=/ || !upstream_ok(substr(p[5],4)) ||
+        p[6]!~/^ht=/ || !upstream_ok(substr(p[6],4))) return "元数据异常"
+    rid=substr(p[2],4); conn=substr(p[3],3)
+    rt=substr(p[4],4); ct=substr(p[5],4); ht=substr(p[6],4)
+    return ""
+}
+# 只记录可观测的进度。超时阶段还需用同一窗口的入口错误日志核对。
+function stage_for_request() {
+    if (ct~/[,:]/ || ht~/[,:]/) return 5
+    if (code==499 || (ct!="-" && ct+0>rt+0) ||
+        (ht!="-" && (ct=="-" || ht+0<ct+0 || ht+0>rt+0))) return 6
+    if (ht!="-") return 1
+    if (code==413 && ct=="-") return 2
+    if (code==504) return (ct=="-" ? 3 : 4)
+    return 6
+}
+function timing(hour,field,s,    k) {
+    if (s=="-") return
+    k=hour SUBSEP field
+    if (!samples[k] || s+0<low[k]) low[k]=s+0
+    if (!samples[k] || s+0>high[k]) high[k]=s+0
+    samples[k]++
+}
+function trace_row(    stage) {
+    note=parse_trace(tail)
+    if (note=="旧格式") {legacy++; return}
+    if (note!="") {invalid_trace++; return}
+    traced++
+    stage=stage_for_request()
+    note=stage_name[stage]; stage_count[stage]++
+    timing(h,1,rt); timing(-1,1,rt)
+    if (stage!=5) {
+        timing(h,2,ct); timing(-1,2,ct)
+        timing(h,3,ht); timing(-1,3,ht)
+    }
+}
+# 私有汇总只占用合计和 24 小时的固定空间，不进入 CSV 指标表。
+function write_trace(    hour,i,k) {
+    print "counts",traced+0,legacy+0,invalid_trace+0 > "trace.tsv"
+    for (i=1;i<=stages;i++) print "stage",stage_name[i],stage_count[i]+0 > "trace.tsv"
+    for (hour=-1;hour<24;hour++) if (hour<0 || by_hour[hour]) {
+        for (i=1;i<=3;i++) {
+            k=hour SUBSEP i
+            printf "time\t%d\t%d\t%d\t%.3f\t%.3f\n",hour,i,samples[k]+0,low[k]+0,high[k]+0 > "trace.tsv"
+        }
+    }
+}
 {
+    if (managed) rid=conn=rt=ct=ht=note="-"
     sub(/\r$/,"")
     if ($0 ~ /[[:cntrl:]]/ || $1=="" || $4 !~ /^\[[0-9][0-9]\/[A-Za-z]+\/[0-9][0-9][0-9][0-9]:[0-9][0-9]:[0-9][0-9]:[0-9][0-9]$/ ||
         $5 !~ /^[+-][0-9][0-9][0-9][0-9]\]$/) { reject(); next }
@@ -42,11 +106,12 @@ function date_ok(y,m,d,limit) {
             method="-"; url="-"
         } else {
             method=r[1]; url=r[2]
-            if (forceday!="") sub(/[?].*/,"",url)
+            if (forceday!="" || managed) sub(/[?].*/,"",url)
         }
     }
     # 先核对整行，再分日期。时间戳有效但缺少响应码的记录仍是坏行。
     if (wanted!="" && day!=wanted) {outside++; next}
+    if (managed) trace_row()
     if (method=="-") no_url++
     else visits[url]++
     if (!total || day<lo) lo=day
@@ -62,7 +127,8 @@ function date_ok(y,m,d,limit) {
     if (code>=500) {
         errors++; by_error[h]++; bin_error[bin]++; failed[url]++
         clock=dt[4] ":" dt[5] ":" dt[6]
-        print NR,day,clock,code,method,url > "errors.tsv"
+        if (managed) print NR,day,clock,code,method,url,rid,conn,rt,ct,ht,note > "errors.tsv"
+        else print NR,day,clock,code,method,url > "errors.tsv"
         group=key SUBSEP code
         hits[group]++
         if (!(group in eg)) eg[group]=NR
@@ -74,6 +140,10 @@ END {
         print "采集日期与日文件名不一致，请检查日志与时区。" > "/dev/stderr"; exit 1
     }
     if (NR != total+bad+outside) {print "输入与分类行数不一致" > "/dev/stderr";exit 1}
+    if (managed) {
+        if (total+0!=traced+legacy+invalid_trace) {print "追踪分类与请求数不一致" > "/dev/stderr";exit 1}
+        write_trace()
+    }
     for (a in ip) ips++
     if (!total) lo=hi=wanted
     print "period",lo,hi,NR,bad+0,outside+0

@@ -4,6 +4,8 @@ cd -P -- "$(dirname -- "$0")"
 export TZ=CST-8 LC_ALL=C
 # shellcheck source=lib/runtime.sh
 source lib/runtime.sh
+# shellcheck source=lib/publication.sh
+source lib/publication.sh
 usage() {
     echo '用法：./daily.sh [--due | --date YYYY-MM-DD | --preview | --bootstrap | --compare 样例目录 | --help]'
     echo '无参处理昨天。--due 补齐最近七天，--preview 更新今日快照。'
@@ -14,6 +16,13 @@ mode=one
 rebuild=0
 today=$(date +%F); yesterday=$(date -d yesterday +%F)
 from=$(date -d '7 days ago' +%F); selected=$yesterday
+source lib/instance.sh
+scheduled=0
+if [[ $# == 4 && $1 == --due && $2 == --scheduled ]]; then
+    scheduler_enter daily "$3" "$4"
+    scheduled=1
+    set -- --due
+fi
 case "${1-}" in
     --help) (( $#==1 )) || invalid; usage; exit 0 ;;
     --date)
@@ -21,17 +30,26 @@ case "${1-}" in
         [[ $(date -d "$2" +%F 2>/dev/null) == "$2" && $2 < $today && ! $2 < $from ]] || invalid
         selected=$2; rebuild=1 ;;
     --preview|--bootstrap|--due) (( $#==1 )) || invalid; mode=${1#--} ;;
-    --compare) [[ $# == 2 && -n $2 ]] || invalid; mode=compare ;;
+    --compare) [[ $# == 2 && -n $2 && $2 != -* ]] || invalid; mode=compare ;;
     '') (( $#==0 )) || invalid ;;
     *) invalid ;;
 esac
 
+if (( ! scheduled )); then
+    lock_instance 15 existing || { fail '日报未执行，实例锁不可用或部署正忙'; exit 1; }
+    read_identity
+    case $(get_state status):$mode in
+        active:*|deploying:bootstrap|deploying:compare|initial:compare) ;;
+        *) fail '未启用实例，请核实部署状态' ;;
+    esac
+fi
+today=$(date +%F); yesterday=$(date -d yesterday +%F)
+from=$(date -d '7 days ago' +%F)
+if (( rebuild )); then [[ $selected < $today && ! $selected < $from ]] || invalid
+else selected=$yesterday; fi
 umask 022
 mkdir -p .state/runtime out/{reports,ops,public/{days,today,archive}}
 chmod 700 .state .state/runtime out/reports out/ops
-# 由 deploy 调用时沿用父进程的文件描述符，其他入口与部署共用同一把锁。
-if [[ ! /proc/self/fd/9 -ef .state/runtime/deploy.lock ]]; then exec 9>.state/runtime/deploy.lock; fi
-flock -w 15 9 || { echo '有其他发布任务正在运行，请稍后重试。' >&2; exit 1; }
 temp=$(mktemp -d .state/report.XXXXXXXX)
 trap 'rm -rf -- "$temp"' EXIT
 trap 'echo "日报任务异常，位置 $LINENO，原报告保留" >&2' ERR
@@ -69,6 +87,7 @@ archive() {
         d=$(date -d "$i days ago" +%F)
         f=out/reports/$d
         src=data/logs/access-$d.log
+        [[ ! -L $f && ! -L $f/problem ]] || fail "归档状态路径异常 $d"
         if [[ -f $f/problem ]]; then
             printf 'gap\t%s\t%s\n' "$d" "$(<"$f/problem")" >> "$temp/list"
             ((missing+=1))
@@ -138,6 +157,11 @@ if [[ $mode != bootstrap ]]; then
         exit 1
     fi
     use_slot "$slot"
+    # 首次部署当天没有应出的昨日报。显式回放仍允许使用历史样本。
+    if [[ $mode == one && $rebuild == 0 && $yesterday < $first ]]; then
+        log '首日暂无应出日报'
+        exit 0
+    fi
 fi
 if [[ $mode == bootstrap || $mode == due || $mode == one ]]; then
     if [[ ! -s out/public/today/index.html || ! -s .state/preview-day || $(<.state/preview-day) != "$today" ]]; then
@@ -164,18 +188,22 @@ report_error() {
         return
     fi
     printf '[%s] %s %s\n' "$(date '+%F %T %z')" "$1" "$2" | tee -a out/ops/alert.log >&2
+    if (( trial )); then
+        rmdir -- "$folder" "out/public/days/$1" 2>/dev/null || log "未完成回放，暂存资料留待复查 $1"
+        return 0
+    fi
     printf '%s\n' "$2" > "$marker"
 }
 if [[ $mode == preview ]]; then
     src=data/logs/access-$today.log
-    [[ -r $src ]] || { fail '今日的课程日志不可读，请检查 web 采集'; exit 1; }
+    [[ -f $src && ! -L $src && -r $src ]] || { fail '今日的课程日志不可读，请检查 web 采集'; exit 1; }
     cp -- "$src" "$temp/preview.log"
     # Nginx 每次追加一条完整记录，若恰好读到半行则留给下次预览。
     if [[ -s $temp/preview.log && $(tail -c 1 "$temp/preview.log" | wc -l) == 0 ]]; then
         sed -i '$d' "$temp/preview.log"
     fi
     LOGOPS_VIEW=today LOGOPS_EXPECT_DATE=$today LOGOPS_COVERAGE="截至 $(date +%H:%M)" \
-        ./analyze.sh --date "$today" --log "$temp/preview.log" --top 10 --out "$temp/now"
+        ./analyze.sh --managed-trace --date "$today" --log "$temp/preview.log" --top 10 --out "$temp/now"
     mv -fT "$temp/now/index.html" out/public/today/index.html
     printf '%s\n' "$today" > .state/preview-day
     log "今日预览已更新  http://127.0.0.1:$WEB_PORT/today/"
@@ -184,10 +212,31 @@ fi
 
 publish() {
     local d=$1 input=data/logs/access-$1.log folder=out/reports/$1 public=out/public/days/$1
-    local label start end version
-    mkdir -p "$folder"
+    local label start end version trial=0
+    if [[ -L $folder || -L $public || -L $folder/problem || -L out/ops/docker-$d.log ]]; then
+        printf '日报目录、异常记录或容器日志含链接，停止发布 %s\n' "$d" >&2
+        rc=1
+        return 0
+    fi
+    if (( rebuild )) && [[ $d < $first && ! -e $folder && ! -e $public ]]; then
+        trial=1
+        if [[ ! -f $input || -L $input || ! -r $input ]]; then
+            printf '%s 回放源日志不存在或不可读\n' "$d" >&2
+            rc=1
+            return 0
+        fi
+    fi
+    mkdir -p "$folder" "$public"
+    chmod 700 "$folder"
+    # 先恢复上一次被打断的替换，再用旧状态判断原文是否仍可自动复算。
+    if ! publication "$folder" "$public"; then
+        report_error "$d" '日报文件异常或发布未完成，请核对恢复记录'
+        rc=1
+        return 0
+    fi
     # 已发布过的日期不能因日志被截短而自动覆盖。只有核对后的 --date 可以重算。
-    if (( ! rebuild )) && [[ -e $folder/status.tsv || -e $folder/summary.csv || -e $folder/report.md || -e $public/index.html ]]; then
+    if (( ! rebuild )) && [[ -e $folder/status.tsv || -e $folder/summary.csv || -e $folder/report.md ||
+                             -e $public/index.html || -e $public/summary.csv || -e $folder/.published.sha256 ]]; then
         if ! source_matches "$d"; then
             report_error "$d" "原文或归档记录有变动，请核对后执行 ./daily.sh --date $d"
             rc=1
@@ -203,7 +252,7 @@ publish() {
     version=$(version_of "$input")
     label=$(coverage "$d")
     if ! LOGOPS_VIEW=day LOGOPS_EXPECT_DATE=$d LOGOPS_COVERAGE="$label" \
-        ./analyze.sh --log "$input" --date "$d" --top 10 --out "$temp/$d"; then
+        ./analyze.sh --managed-trace --log "$input" --date "$d" --top 10 --out "$temp/$d"; then
         report_error "$d" '分析失败，保留上一份报告'
         rc=1
         return 0
@@ -213,13 +262,12 @@ publish() {
         start=$(date -d "$d 00:00" +%s)
         end=$((start+86400))
         if ! compose logs --no-color --since "$start" --until "$end" > "$temp/docker.log"; then
-            printf '[%s] %s 容器日志导出失败\n' "$(date '+%F %T %z')" "$d" | tee -a out/ops/alert.log >&2
+            report_error "$d" '容器日志导出失败'
             rc=1
             return 0
         fi
         mv -fT "$temp/docker.log" "out/ops/docker-$d.log"
     fi
-    mkdir -p "$public"
     # 网页展示汇总，实采 CSV 另经 nginx 口令校验。逐行明细仅留在私有目录。
     if [[ $version != "$(version_of "$input")" ]]; then
         report_error "$d" '导出期间原文发生变化，保留上一份报告'
@@ -229,12 +277,14 @@ publish() {
     awk -F, -v date="$d" -v cov="$label" -v ver="$version" '
         $1=="requests"{n=$3} $1=="unique_ip"{ip=$3} $1=="errors_5xx"{e=$3}
         END {printf "day\t%s\t%d\t%d\t%d\t%s\t%s\n",date,n,ip,e,cov,ver}' "$temp/$d/summary.csv" > "$temp/$d/status.tsv"
-    cp "$temp/$d/summary.csv" "$temp/export.csv"
-    chmod 600 "$temp/export.csv"
-    if (( EUID==0 )); then chown "$APP_UID:$APP_GID" "$temp/export.csv"; fi
-    for f in report.md summary.csv status.tsv; do mv -fT "$temp/$d/$f" "$folder/$f"; done
-    mv -fT "$temp/export.csv" "$public/summary.csv"
-    mv -fT "$temp/$d/index.html" "$public/index.html"
+    cp "$temp/$d/summary.csv" "$temp/$d/export.csv"
+    chmod 600 "$temp/$d/export.csv"
+    if (( EUID==0 )); then chown "$APP_UID:$APP_GID" "$temp/$d/export.csv"; fi
+    if ! publication "$folder" "$public" "$temp/$d"; then
+        report_error "$d" '日报发布失败，请检查磁盘空间、目录权限与发布记录'
+        rc=1
+        return 0
+    fi
     rm -f -- "$folder/problem"
     log "已归档 $d，$label"
 }
@@ -242,12 +292,19 @@ publish() {
 # 只回收本项目有成功标记的过期日，不跟随链接、不递归扫盘、不动样例。
 prune_reports() {
     local f d latest raw saved
+    for f in out/reports/????-??-??/.publishing; do
+        if [[ -e $f || -L $f ]]; then
+            printf '仍有日报发布未完成，停止轮转 %s\n' "$f" >&2
+            return 1
+        fi
+    done
     latest=$(readlink out/public/latest || :)
     for f in out/reports/????-??-??; do
         d=${f##*/}
         [[ $d =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && $d < $from && $latest != "days/$d" ]] || continue
-        [[ -d $f && ! -L $f && -s $f/status.tsv && ! -L $f/status.tsv && ! -f $f/problem ]] || continue
+        [[ -d $f && ! -L $f && -s $f/status.tsv && ! -L $f/status.tsv && ! -e $f/problem && ! -L $f/problem ]] || continue
         [[ ! -L out/public/days/$d && $(cut -f 2 "$f/status.tsv") == "$d" ]] || continue
+        report_complete "$d" || { log "保留 $d 未通过完整性检查的日报"; continue; }
         raw=data/logs/access-$d.log
         saved=$(cut -f7 "$f/status.tsv")
         if [[ -e $raw || -L $raw ]]; then
@@ -256,7 +313,9 @@ prune_reports() {
                 continue
             fi
         fi
-        rm -f -- "$f/report.md" "$f/summary.csv" "$f/status.tsv" "out/public/days/$d/index.html" "out/public/days/$d/summary.csv" \
+        publication_sweep "$f" || return 1
+        publication_sweep "out/public/days/$d" || return 1
+        rm -f -- "$f/report.md" "$f/summary.csv" "$f/status.tsv" "$f/.published.sha256" "out/public/days/$d/index.html" "out/public/days/$d/summary.csv" \
             "data/logs/access-$d.log" "out/ops/coverage-$d.log" "out/ops/docker-$d.log"
         rmdir -- "$f" "out/public/days/$d" 2>/dev/null || log "保留 $d 的其他文件"
         log "已轮转 $d"

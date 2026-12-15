@@ -14,6 +14,11 @@ trap 'log "初始化失败（第 $LINENO 行）" >&2' ERR
 for tool in bash docker awk sed grep sha256sum od tr mktemp sort flock; do need "$tool"; done
 docker compose version >/dev/null || { fail '缺少 docker compose'; exit 1; }
 
+source lib/instance.sh
+umask 077
+lock_instance 0 create || { fail '实例锁忙或不可用'; exit 1; }
+ensure_identity
+case $(get_state status) in initial|active|stopped|purged) ;; *) fail '部署状态异常，先核查 --plan' ;; esac
 umask 022
 mkdir -p data/{logs,samples} out/{ops,public,reports} conf .state/runtime
 chmod 700 .state .state/runtime data/logs out/reports out/ops
@@ -37,6 +42,7 @@ else
     sed -e "s/^APP_UID=.*/APP_UID=$uid/" -e "s/^APP_GID=.*/APP_GID=$gid/" \
         -e "s/^COMPOSE_PROJECT_NAME=.*/COMPOSE_PROJECT_NAME=$name/" \
         -e '/^APP_PASSWORD=/d' .env.example > "$temp/env"
+    printf 'INSTANCE_ID=%s\n' "$INSTANCE_ID" >> "$temp/env"
     printf 'APP_PASSWORD=%s\n' "$secret" >> "$temp/env"
     unset secret
     chmod 600 "$temp/env"

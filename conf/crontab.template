@@ -1,2 +1,2 @@
-5 * * * * PATH=/usr/local/bin:/usr/bin:/bin '@ROOT@/daily.sh' --due >> '@ROOT@/out/ops/daily.log' 2>&1
-2-57/5 * * * * PATH=/usr/local/bin:/usr/bin:/bin '@ROOT@/check.sh' >> '@ROOT@/out/ops/check.log' 2>&1
+5 * * * * PATH=/usr/local/bin:/usr/bin:/bin '@ROOT@/daily.sh' --due --scheduled @ID@ @GEN@
+2-57/5 * * * * PATH=/usr/local/bin:/usr/bin:/bin '@ROOT@/check.sh' --scheduled @ID@ @GEN@
