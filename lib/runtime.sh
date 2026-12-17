@@ -4,28 +4,46 @@ log() { printf '[%s] %s\n' "$(date +%T)" "$*"; }
 fail() { log "错误：$*" >&2; return 1; }
 need() { command -v "$1" >/dev/null || fail "缺少依赖 $1"; }
 
+valid_group() { [[ $1 =~ ^g[0-9]{1,6}$ ]]; }
+
 instance_name() {
-    local hash
+    local hash group file=.state/instance/group
+    if [[ -e $file || -L $file ]]; then
+        [[ -f $file && ! -L $file && -O $file ]] || return 1
+        group=$(<"$file")
+        valid_group "$group" || { fail '登记的组名异常'; return 1; }
+        printf '%s\n' "$group"
+        return
+    fi
     hash=$(printf '%s' "$PWD" | sha256sum) || return 1
     printf 'logops_%s\n' "${hash:0:12}"
+}
+
+check_project_env() {
+    [[ -z ${COMPOSE_PROJECT_NAME:-} || $COMPOSE_PROJECT_NAME == "$1" ]] ||
+        fail "环境变量 COMPOSE_PROJECT_NAME 与实例 $1 冲突，请核对账号和目录"
 }
 
 # 只读允许的键，不执行 .env 中的任何命令，不导出密码。
 load_env() {
     local file=${1:-.env} key value name
     [[ -f $file && ! -L $file ]] || { fail "找不到常规配置文件 $file，请先运行 ./init.sh"; return 1; }
-    unset WEB_PORT APP_PORT APP_UID APP_GID COMPOSE_PROJECT_NAME APP_PASSWORD LOGOPS_CONF INSTANCE_ID
+    unset WEB_HOST WEB_PORT APP_PORT APP_UID APP_GID COMPOSE_PROJECT_NAME APP_PASSWORD LOGOPS_CONF INSTANCE_ID
     while IFS='=' read -r key value || [[ -n $key ]]; do
         value=${value%$'\r'}
         case "$key" in
             ''|'#'*) continue ;;
             APP_PASSWORD) continue ;;
-            WEB_PORT|APP_PORT|APP_UID|APP_GID|COMPOSE_PROJECT_NAME|INSTANCE_ID)
+            WEB_HOST|WEB_PORT|APP_PORT|APP_UID|APP_GID|COMPOSE_PROJECT_NAME|INSTANCE_ID)
                 [[ ! -v $key ]] || { fail "$file 有重复配置项"; return 1; }
                 printf -v "$key" '%s' "$value" ;;
             *) fail "$file 存在未知配置项"; return 1 ;;
         esac
     done < "$file"
+    # 旧版 .env 和已发布槽位均未记录地址，只能按回环处理。
+    WEB_HOST=${WEB_HOST-127.0.0.1}
+    [[ $WEB_HOST == 127.0.0.1 || $WEB_HOST == 0.0.0.0 ]] ||
+        { fail "$file 的 WEB_HOST 只允许 127.0.0.1 或 0.0.0.0"; return 1; }
     for value in "${WEB_PORT:-}" "${APP_PORT:-}"; do
         if [[ ! $value =~ ^[1-9][0-9]{3,4}$ ]] || (( value < 1024 || value > 65535 )); then
             fail "$file 的端口须为 1024 到 65535 之间的十进制整数"; return 1
@@ -41,7 +59,7 @@ load_env() {
     [[ ${INSTANCE_ID:-} =~ ^[a-f0-9]{32}$ && -f .state/instance/id && ! -L .state/instance/id &&
        $INSTANCE_ID == "$(<.state/instance/id)" ]] || { fail '实例号缺失或不符，请使用原目录和版本核查'; return 1; }
     export INSTANCE_ID
-    export WEB_PORT APP_PORT APP_UID APP_GID COMPOSE_PROJECT_NAME
+    export WEB_HOST WEB_PORT APP_PORT APP_UID APP_GID COMPOSE_PROJECT_NAME
 }
 
 prepare_log() {
@@ -131,7 +149,7 @@ service_state() {
 web_ready() {
     local port body
     port=$(compose port web "$APP_PORT") || return 1
-    [[ $port == "127.0.0.1:$WEB_PORT" ]] || return 1
+    [[ $port == "$WEB_HOST:$WEB_PORT" ]] || return 1
     body=$(curl --noproxy '*' -fsS --max-time 4 "http://127.0.0.1:$WEB_PORT/healthz") || return 1
     [[ $body == 'web ok' ]]
 }

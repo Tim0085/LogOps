@@ -18,4 +18,5 @@ preview:
 
 test:
 	bash tests/base-image.bash
+	bash tests/classroom.bash
 	bash tests/acceptance.bash "$(CURDIR)"

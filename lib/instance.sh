@@ -40,13 +40,16 @@ lock_instance() {
 ensure_identity() {
     local key
     if [[ ! -f $state_dir/id ]]; then
-        if [[ -e .env || -e .state/first-day || -L .state/runtime/current || -e $state_dir/status ]]; then
+        if [[ -e .env || -e .state/first-day || -L .state/runtime/current || -e $state_dir/status || -e $state_dir/group ]]; then
             fail '旧安装或身份文件缺失。请在原路径用原版本核查，或另选干净目录。'
             return 1
         fi
         (umask 077; mkdir -p "$state_dir") || return 1
         key=$(nonce) || return 1
         [[ $key =~ ^[0-9a-f]{32}$ ]] || return 1
+        if [[ -n ${1:-} ]]; then
+            valid_group "$1" && write_state group "$1" || return 1
+        fi
         write_state path "$PWD" && write_state owner "$EUID" &&
             write_state status initial && write_state generation off && write_state id "$key" || return 1
     fi

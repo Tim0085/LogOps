@@ -37,7 +37,7 @@ if (( $# )); then
         esac
     fi
 fi
-unset INSTANCE_ID COMPOSE_PROJECT_NAME COMPOSE_FILE LOGOPS_CONF
+unset INSTANCE_ID COMPOSE_FILE LOGOPS_CONF
 need flock
 need docker
 case $mode in
@@ -172,8 +172,8 @@ mkdir -p "$target/conf"
 cp compose.yml "$target/"
 cp conf/*.conf.template "$target/conf/"
 chmod 644 "$target/conf/"*.conf.template
-printf 'WEB_PORT=%s\nAPP_PORT=%s\nAPP_UID=%s\nAPP_GID=%s\nCOMPOSE_PROJECT_NAME=%s\nINSTANCE_ID=%s\n' \
-    "$WEB_PORT" "$APP_PORT" "$APP_UID" "$APP_GID" "$COMPOSE_PROJECT_NAME" "$INSTANCE_ID" > "$target/vars"
+printf 'WEB_HOST=%s\nWEB_PORT=%s\nAPP_PORT=%s\nAPP_UID=%s\nAPP_GID=%s\nCOMPOSE_PROJECT_NAME=%s\nINSTANCE_ID=%s\n' \
+    "$WEB_HOST" "$WEB_PORT" "$APP_PORT" "$APP_UID" "$APP_GID" "$COMPOSE_PROJECT_NAME" "$INSTANCE_ID" > "$target/vars"
 use_slot "$next"
 compose config --quiet
 
@@ -263,3 +263,7 @@ cron_changed=0
 exec 7<&-
 building=0
 log "部署完成：$url/    课程入口：$url/course/"
+if [[ $WEB_HOST == 0.0.0.0 ]]; then
+    log "已绑定全部 IPv4 接口。外部浏览器请使用服务器的可达地址和端口 $WEB_PORT，勿经明文网络输入密码"
+fi
+if [[ $mode == skip ]]; then log '本次未安装定时任务，原调度状态保持不变'; fi

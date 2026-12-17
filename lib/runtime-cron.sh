@@ -44,7 +44,8 @@ cron_filter() {
         BEGIN { n=split(ENVIRON["BLOCK"],lines,"\n") }
         $0=="# BEGIN " name { if (found++ || !n) exit 1; inside=1 }
         inside { if ($0 != lines[++pos]) exit 1; if (pos==n) inside=0; next }
-        index($0,name) && ($1=="#" && ($2=="BEGIN" || $2=="END") || index($0,"--scheduled")) { exit 1 }
+        $1=="#" && ($2=="BEGIN" || $2=="END") && $3==name { exit 1 }
+        index($0,"--scheduled") && $0 ~ ("(^|[^[:alnum:]_-])" name "([^[:alnum:]_-]|$)") { exit 1 }
         /^[[:space:]]*#/ {print; next}
         index($0,ENVIRON["ROOT"] "/daily.sh") || index($0,ENVIRON["ROOT"] "/check.sh") ||
             (ENVIRON["ID"]!="" && index($0,ENVIRON["ID"]) && index($0,"--scheduled")) {exit 1}
@@ -54,18 +55,25 @@ cron_filter() {
 }
 plan_cron() {
     local action=$1
-    need crontab || return 1
-    user_area plan || { fail '无法确认当前用户的定时锁目录'; return 1; }
     old_gen=$(get_state generation) || return 1
     if [[ -z $old_gen && ! -e ${state_dir:?} ]]; then old_gen=off; fi
+    [[ $old_gen == off || $old_gen =~ ^[0-9a-f]{32}$ ]] ||
+        { fail '定时任务代号缺失或异常，请核实实例记录'; return 1; }
     new_gen=$old_gen
+    # 未登记过任务的手动实例不访问用户定时表。已有任务仍须核实原块。
+    if [[ $action != install && $old_gen == off ]]; then return 0; fi
+    need crontab || { fail '新实例可用 ./deploy.sh --no-cron 手动演示'; return 1; }
+    user_area plan || { fail '无法确认当前用户的定时锁目录'; return 1; }
     if [[ $action == install ]]; then
         validate_schedule conf/crontab.template || return 1
         if [[ $old_gen == off ]]; then new_gen=$(nonce) || return 1; fi
     elif [[ $action == remove ]]; then
         new_gen=off
     fi
-    cron_read | cron_filter "$old_gen" >/dev/null || return 1
+    if ! cron_read | cron_filter "$old_gen" >/dev/null; then
+        if [[ $old_gen == off ]]; then fail '新实例可用 ./deploy.sh --no-cron 手动演示'; fi
+        return 1
+    fi
     if [[ -n ${INSTANCE_ID:-} ]]; then cron_block "$new_gen" >/dev/null || return 1; fi
 }
 cron_lock() {
@@ -97,6 +105,7 @@ cron_commit() {
     fi
 }
 apply_cron() {
+    if [[ $old_gen == off && $new_gen == off ]]; then return 0; fi
     cron_lock || return 1
     cron_commit "$old_gen" "$new_gen" || return 1
     write_state generation "$new_gen"

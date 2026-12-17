@@ -17,7 +17,7 @@ check_instance_resources() {
                ( $bind == *"/opt/logops=$PWD/.state/runtime/a/conf;"* || $bind == *"/opt/logops=$PWD/.state/runtime/b/conf;"* ) ]] ||
                 { fail '入口挂载与实例不符'; return 1; }
             port=$(docker inspect --format '{{range $k,$v := .HostConfig.PortBindings}}{{range $v}}{{.HostIp}}:{{.HostPort}}:{{$k}}{{end}}{{end}}' "$id") || return 1
-            [[ $port =~ ^127\.0\.0\.1:[0-9]+:[0-9]+/tcp$ ]] || { fail '端口绑定异常'; return 1; }
+            [[ $port =~ ^(127\.0\.0\.1|0\.0\.0\.0):[0-9]+:[0-9]+/tcp$ ]] || { fail '端口绑定异常'; return 1; }
         else
             [[ $bind == "/srv/materials=${project}_materials;" ]] || { fail '资料挂载异常'; return 1; }
             port=-
@@ -95,15 +95,18 @@ base_check() {
 port_check() {
     local occupied
     occupied=$(ss -H -ltn "sport = :$WEB_PORT") || return 1
-    if [[ -n $occupied && $resources != *" 127.0.0.1:$WEB_PORT:"* ]]; then
-        fail "端口 $WEB_PORT 已占用，请初始化后调整 .env 的 WEB_PORT"; return 1
+    # 只豁免已经过实例清单核对的旧绑定，允许同一端口在回环和全部 IPv4 接口之间切换。
+    if [[ -n $occupied && $resources != *" 127.0.0.1:$WEB_PORT:"* && $resources != *" 0.0.0.0:$WEB_PORT:"* ]]; then
+        fail "端口 $WEB_PORT 已占用，请联系环境负责人或另选授权端口"; return 1
     fi
 }
 preflight() {
     : "${mode:?}" "${state_dir:?}"
-    local key
+    local key name
     guard_paths || return 1
-    COMPOSE_PROJECT_NAME=$(instance_name) || return 1
+    name=$(instance_name) || return 1
+    check_project_env "$name" || return 1
+    COMPOSE_PROJECT_NAME=$name
     echo "项目 $COMPOSE_PROJECT_NAME，操作用户 $EUID，时区 Asia/Shanghai"
     engine_identity || return 1
     image=$COMPOSE_PROJECT_NAME-web
@@ -125,10 +128,11 @@ preflight() {
         [[ ! -e .env && ! -e .state/first-day && ! -L .state/runtime/current ]] ||
             { fail '检测到旧安装或缺失实例记录。保留原目录，另选干净路径及端口'; return 1; }
         INSTANCE_ID='' status=initial
+        WEB_HOST=127.0.0.1
         WEB_PORT=$(awk -F= '$1=="WEB_PORT"{print $2}' .env.example) || return 1
         [[ $WEB_PORT =~ ^[1-9][0-9]{3,4}$ ]] || return 1
     fi
-    echo "状态 $status，最后生效槽 ${previous:-无}，回环端口 $WEB_PORT"
+    echo "状态 $status，最后生效槽 ${previous:-无}，入口 $WEB_HOST:$WEB_PORT"
     inventory && verify_inventory || return 1
     if [[ -n $resources ]]; then printf '%s\n' "$resources"; fi
     case $mode in
@@ -145,12 +149,13 @@ preflight() {
                     { fail '当前实例部分停止或异常，请先排查或受控停用'; return 1; }
             fi
             if [[ $mode == install || $mode == plan ]]; then
-                systemctl is-active --quiet cron 2>/dev/null || ps -C cron -o pid= >/dev/null ||
-                    { fail 'cron 尚未就绪'; return 1; }
+                systemctl is-active --quiet cron crond 2>/dev/null || ps -C cron,crond -o pid= >/dev/null ||
+                    { fail 'cron 或 crond 尚未就绪，手动演示可用 ./deploy.sh --no-cron'; return 1; }
                 plan_cron install || return 1
                 echo '每小时05分出报，每5分钟巡检'
-            elif command -v crontab >/dev/null; then plan_cron keep || return 1
-            elif [[ $(get_state generation) != off && -n $INSTANCE_ID ]]; then return 1; fi
+            else
+                plan_cron keep || return 1
+            fi
             ;;
         down|plan-down|remove) plan_cron remove || return 1 ;;
     esac

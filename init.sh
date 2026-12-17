@@ -5,11 +5,22 @@ export TZ=CST-8
 # shellcheck source=lib/runtime.sh
 source lib/runtime.sh
 
-usage() { echo '用法：./init.sh [--help]    检查依赖，创建配置、日志目录与样例。'; }
-if (( $# )); then
-    if [[ $# == 1 && $1 == --help ]]; then usage; exit 0; fi
-    usage >&2; exit 2
-fi
+usage() {
+    echo '用法：./init.sh [--external] [--group g01]    检查依赖，创建配置、日志目录与样例。'
+    echo '首次初始化默认仅本机访问。--external 发布到全部 IPv4 接口，仅用于已授权的受限网络。'
+    echo '组名为 g 加 1 至 6 位数字。已登记的组名和已生成的配置不会被参数覆盖。'
+}
+invalid() { usage >&2; exit 2; }
+host=127.0.0.1 group=''
+while (( $# )); do
+    case $1 in
+        --help) usage; exit 0 ;;
+        --external) [[ $host == 127.0.0.1 ]] || invalid; host=0.0.0.0 ;;
+        --group) [[ -z $group ]] && valid_group "${2:-}" || invalid; group=$2; shift ;;
+        *) invalid ;;
+    esac
+    shift
+done
 trap 'log "初始化失败（第 $LINENO 行）" >&2' ERR
 for tool in bash docker awk sed grep sha256sum od tr mktemp sort flock; do need "$tool"; done
 docker compose version >/dev/null || { fail '缺少 docker compose'; exit 1; }
@@ -17,7 +28,19 @@ docker compose version >/dev/null || { fail '缺少 docker compose'; exit 1; }
 source lib/instance.sh
 umask 077
 lock_instance 0 create || { fail '实例锁忙或不可用'; exit 1; }
-ensure_identity
+name=$(instance_name)
+if [[ ! -f $state_dir/id ]]; then
+    # 仅在明确启用课堂访问、登录名和目录名同为组号时自动采用组名。
+    if [[ -z $group && $host == 0.0.0.0 ]]; then
+        account=$(id -un)
+        if valid_group "$account" && [[ ${PWD##*/} == "$account" ]]; then group=$account; fi
+    fi
+    if [[ -n $group ]]; then name=$group; fi
+elif [[ -n $group && $group != "$name" ]]; then
+    fail "本目录已登记为 $name，不能改名"
+fi
+check_project_env "$name"
+ensure_identity "$group"
 case $(get_state status) in initial|active|stopped|purged) ;; *) fail '部署状态异常，先核查 --plan' ;; esac
 umask 022
 mkdir -p data/{logs,samples} out/{ops,public,reports} conf .state/runtime
@@ -35,11 +58,11 @@ else
     gid=$(id -g)
     if (( uid == 0 )); then uid=101; fi
     if (( gid == 0 )); then gid=101; fi
-    name=$(instance_name)
     secret=$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')
     [[ ${#secret} == 32 ]] || { fail '无法生成随机密码'; exit 1; }
     # 用 shell 内置 printf 写入，密码不会出现在外部程序的参数中。
     sed -e "s/^APP_UID=.*/APP_UID=$uid/" -e "s/^APP_GID=.*/APP_GID=$gid/" \
+        -e "s/^WEB_HOST=.*/WEB_HOST=$host/" \
         -e "s/^COMPOSE_PROJECT_NAME=.*/COMPOSE_PROJECT_NAME=$name/" \
         -e '/^APP_PASSWORD=/d' .env.example > "$temp/env"
     printf 'INSTANCE_ID=%s\n' "$INSTANCE_ID" >> "$temp/env"
@@ -50,6 +73,12 @@ else
     log '.env 已生成'
 fi
 load_env
+if [[ $host == 0.0.0.0 && $WEB_HOST != "$host" ]]; then
+    fail '已有 .env 仍为本机访问。确认授权后手动设置 WEB_HOST=0.0.0.0，再重新部署'
+fi
+if [[ $WEB_HOST == 0.0.0.0 ]]; then
+    log "项目 $COMPOSE_PROJECT_NAME 将发布到所有 IPv4 接口的 $WEB_PORT 端口，请限制访问来源"
+fi
 slot=$(active_slot)
 if [[ -n $slot ]]; then
     current_ids=$APP_UID:$APP_GID
