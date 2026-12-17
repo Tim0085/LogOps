@@ -17,4 +17,5 @@ preview:
 	./daily.sh --preview
 
 test:
+	bash tests/base-image.bash
 	bash tests/acceptance.bash "$(CURDIR)"

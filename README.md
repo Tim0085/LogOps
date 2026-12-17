@@ -48,10 +48,12 @@ git clone -- "$repo_url" logops && cd logops
 docker version
 docker compose version
 docker buildx version
-docker image ls nginx:1.28.0-alpine
+docker image inspect nginx:1.28.0-alpine --format '{{.Os}}/{{.Architecture}} {{.Id}}'
 ```
 
-[Dockerfile](Dockerfile) 的两个阶段使用 `nginx:1.28.0-alpine`。v1.3.1 会核对 `linux/amd64` 平台和镜像内容 ID，具体值见 [base_check](lib/lifecycle.sh)。本机缺少该镜像时，可在独立实验环境获取镜像并核对。已有同名镜像但内容不同，请保留原镜像，换用独立环境。
+[Dockerfile](Dockerfile) 的两个阶段使用 `nginx:1.28.0-alpine`。如果本机缺少该镜像，可在独立实验环境执行 `docker pull --platform linux/amd64 nginx:1.28.0-alpine`，也可导入已核验的离线镜像。
+
+同一镜像在不同 Docker 存储后端上可能显示不同的 ID。[部署预检](lib/lifecycle.sh)要求平台为 `linux/amd64`，并逐字核对完整 SHA-256。已核验的 ID 包括官方多平台索引、amd64 清单、镜像配置和原离线包导入后生成的清单。两份清单引用同一份配置。若提示摘要未经核验，请保留原镜像并核对来源，勿把本机 ID 直接写进脚本。
 
 ### 2. 首次试跑
 
@@ -79,14 +81,14 @@ docker image ls nginx:1.28.0-alpine
 
 ## 验证改动
 
-在项目根目录按需运行。`make test` 使用 [Makefile](Makefile) 调用测试脚本。没有安装 GNU Make 时可直接运行 `bash tests/acceptance.bash "$PWD"`。
+在项目根目录按需运行。没有安装 GNU Make 时可依次运行 `bash tests/base-image.bash` 和 `bash tests/acceptance.bash "$PWD"`。
 
 ```bash
 make test
 bash tests/experiment.bash
 ```
 
-第一条检查 12 组日志分析用例。第二条生成集中组与分散组，核对每段的分母和 502 次数，结果写入 `out/study/windows.csv`，耗时记录写入 `out/study/timing.csv`。
+第一条模拟 Docker 返回的镜像标识，核对平台与摘要，再检查 12 组日志分析用例。第二条生成集中组与分散组，核对每段的分母和 502 次数，结果写入 `out/study/windows.csv`，耗时记录写入 `out/study/timing.csv`。
 
 ## 数据与协作
 

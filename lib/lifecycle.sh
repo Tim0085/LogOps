@@ -77,10 +77,20 @@ verify_inventory() {
 }
 base_check() {
     local base
+    # 同一份 nginx:1.28.0-alpine，Docker 可能返回索引、amd64 清单或其配置的摘要。
+    local index=sha256:30f1c0d78e0ad60901648be663a710bdadf19e4c10ac6782c235200619158284
+    local manifest=sha256:09ab424a8c788f8d0fe3a64429f6d19dfa526885c8609b748d0943a75dcb9f8c
+    local config=sha256:c318e336065b17ff460aeac6d14bce5d0b13e35f25d5cb1843b635359fc00c9a
+    # containerd 导入原 Docker 离线包时，按未压缩层生成另一份引用同一配置的清单。
+    local offline=sha256:dc8e6d3967a06c0c9bb10d16cfc5770686de05da4c34d4224ef2aec61142e8f1
     base=$(docker image inspect nginx:1.28.0-alpine --format '{{.Os}}/{{.Architecture}} {{.Id}}') ||
-        { fail '请先导入离线基础镜像'; return 1; }
-    [[ $base == 'linux/amd64 sha256:c318e336065b17ff460aeac6d14bce5d0b13e35f25d5cb1843b635359fc00c9a' ]] ||
-        { fail '基础镜像与交付的 linux/amd64 版本不符'; return 1; }
+        { fail '无法读取 nginx:1.28.0-alpine，请检查 Docker 或先拉取、导入基础镜像'; return 1; }
+    [[ $base == 'linux/amd64 '* ]] ||
+        { fail "基础镜像平台不符，需要 linux/amd64，实际为 ${base%% *}"; return 1; }
+    case ${base#* } in
+        "$index"|"$manifest"|"$config"|"$offline") return 0 ;;
+        *) fail "nginx:1.28.0-alpine 摘要未经核验，请保留现有镜像并核对来源。实际 ID 为 ${base#* }"; return 1 ;;
+    esac
 }
 port_check() {
     local occupied
