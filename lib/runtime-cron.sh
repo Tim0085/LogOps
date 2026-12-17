@@ -53,6 +53,13 @@ cron_filter() {
         END { if (inside || pos+0!=n) exit 1 }
     ' || { fail '定时表的实例标记、代号或任务内容异常，原表保留'; return 1; }
 }
+cron_unavailable() {
+    if [[ $1 == off ]]; then
+        fail '当前未登记调度，可用 ./deploy.sh --no-cron 手动演示'
+    else
+        fail '请先核实本实例的调度记录并恢复定时任务权限'
+    fi
+}
 plan_cron() {
     local action=$1
     old_gen=$(get_state generation) || return 1
@@ -62,7 +69,7 @@ plan_cron() {
     new_gen=$old_gen
     # 未登记过任务的手动实例不访问用户定时表。已有任务仍须核实原块。
     if [[ $action != install && $old_gen == off ]]; then return 0; fi
-    need crontab || { fail '新实例可用 ./deploy.sh --no-cron 手动演示'; return 1; }
+    need crontab || { cron_unavailable "$old_gen"; return 1; }
     user_area plan || { fail '无法确认当前用户的定时锁目录'; return 1; }
     if [[ $action == install ]]; then
         validate_schedule conf/crontab.template || return 1
@@ -71,7 +78,7 @@ plan_cron() {
         new_gen=off
     fi
     if ! cron_read | cron_filter "$old_gen" >/dev/null; then
-        if [[ $old_gen == off ]]; then fail '新实例可用 ./deploy.sh --no-cron 手动演示'; fi
+        cron_unavailable "$old_gen"
         return 1
     fi
     if [[ -n ${INSTANCE_ID:-} ]]; then cron_block "$new_gen" >/dev/null || return 1; fi

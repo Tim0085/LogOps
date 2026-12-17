@@ -62,9 +62,11 @@ plan_cron remove
 apply_cron
 [[ ! -e calls ]]
 reject plan_cron install
+grep -Fq -- '--no-cron' error
 write_state generation 22222222222222222222222222222222
 reject plan_cron keep
 reject plan_cron remove
+grep -Fq '恢复定时任务权限' error
 [[ $(get_state generation) == 22222222222222222222222222222222 ]]
 [[ $(grep -c cron calls) == 3 ]]
 echo 'PASS  未登记时不访问定时表，已登记时拒绝盲改'

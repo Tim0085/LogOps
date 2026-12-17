@@ -150,7 +150,7 @@ preflight() {
             fi
             if [[ $mode == install || $mode == plan ]]; then
                 systemctl is-active --quiet cron crond 2>/dev/null || ps -C cron,crond -o pid= >/dev/null ||
-                    { fail 'cron 或 crond 尚未就绪，手动演示可用 ./deploy.sh --no-cron'; return 1; }
+                    { fail 'cron 或 crond 尚未就绪，请检查调度服务。未登记任务的新实例可用 ./deploy.sh --no-cron'; return 1; }
                 plan_cron install || return 1
                 echo '每小时05分出报，每5分钟巡检'
             else
