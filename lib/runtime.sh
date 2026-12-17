@@ -9,7 +9,8 @@ valid_group() { [[ $1 =~ ^g[0-9]{1,6}$ ]]; }
 instance_name() {
     local hash group file=.state/instance/group
     if [[ -e $file || -L $file ]]; then
-        [[ -f $file && ! -L $file && -O $file ]] || return 1
+        [[ -f $file && ! -L $file && -O $file ]] ||
+            { fail '组名登记文件异常或属主不符，请使用原账号在原目录操作'; return 1; }
         group=$(<"$file")
         valid_group "$group" || { fail '登记的组名异常'; return 1; }
         printf '%s\n' "$group"

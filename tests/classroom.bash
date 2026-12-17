@@ -61,3 +61,20 @@ reject plan_cron remove
 [[ $(get_state generation) == 22222222222222222222222222222222 ]]
 [[ $(grep -c cron calls) == 3 ]]
 echo 'PASS  未登记时不访问定时表，已登记时拒绝盲改'
+
+# 同一账号可在不同目录预演，卸载一个项目必须保留另一个项目的整个块。
+USER_AREA=/home/g01/.local/state/logops
+other=/home/g01/work/prep
+{
+    echo '# BEGIN logops_bbbbbbbbbbbb'
+    schedule "$other" 33333333333333333333333333333333 44444444444444444444444444444444
+    echo '# END logops_bbbbbbbbbbbb'
+} >other
+cron_filter off <other | cmp - other
+gen=$(get_state generation)
+{ cron_block "$gen"; cat other; } | cron_filter "$gen" | cmp - other
+reject cron_filter "$gen" <other >/dev/null
+reject cron_filter off <<< '# BEGIN g01'
+reject cron_filter off <<< "5 * * * * '$PWD/daily.sh' --due"
+reject cron_filter off <<< "5 * * * * /tmp/check.sh --scheduled $INSTANCE_ID $gen"
+echo 'PASS  同账号多项目调度互不误认，残缺标记与游离任务仍被拒绝'

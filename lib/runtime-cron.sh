@@ -45,8 +45,8 @@ cron_filter() {
         $0=="# BEGIN " name { if (found++ || !n) exit 1; inside=1 }
         inside { if ($0 != lines[++pos]) exit 1; if (pos==n) inside=0; next }
         $1=="#" && ($2=="BEGIN" || $2=="END") && $3==name { exit 1 }
-        index($0,"--scheduled") && $0 ~ ("(^|[^[:alnum:]_-])" name "([^[:alnum:]_-]|$)") { exit 1 }
         /^[[:space:]]*#/ {print; next}
+        # 任务行按实例路径和编号识别，同一账号的其他项目也含 /home/g01/。
         index($0,ENVIRON["ROOT"] "/daily.sh") || index($0,ENVIRON["ROOT"] "/check.sh") ||
             (ENVIRON["ID"]!="" && index($0,ENVIRON["ID"]) && index($0,"--scheduled")) {exit 1}
         {print}
