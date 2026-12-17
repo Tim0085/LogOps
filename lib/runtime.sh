@@ -13,8 +13,9 @@ instance_name() {
             { fail '组名登记文件异常或属主不符，请使用原账号在原目录操作'; return 1; }
         group=$(<"$file")
         valid_group "$group" || { fail '登记的组名异常'; return 1; }
-        printf '%s\n' "$group"
-        return
+        # 在失败部署的 EXIT 陷阱中，旧版 Bash 的无参数 return 会带回原退出码。
+        printf '%s\n' "$group" || return 1
+        return 0
     fi
     hash=$(printf '%s' "$PWD" | sha256sum) || return 1
     printf 'logops_%s\n' "${hash:0:12}"

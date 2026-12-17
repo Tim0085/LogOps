@@ -36,6 +36,13 @@ done
 echo WEB_HOST=0.0.0.0 >>.env
 load_env
 mock_port=0.0.0.0:8080
+restore_config() {
+    trap - EXIT
+    load_env && [[ $WEB_HOST == 0.0.0.0 && $COMPOSE_PROJECT_NAME == g01 ]] && echo restored >restored
+}
+rc=0
+(trap restore_config EXIT; exit 1) || rc=$?
+[[ $rc == 1 && $(<restored) == restored ]]
 compose() { printf '%s\n' "$mock_port"; }
 curl() { [[ $* == *'http://127.0.0.1:8080/healthz' ]] && echo 'web ok'; }
 web_ready
